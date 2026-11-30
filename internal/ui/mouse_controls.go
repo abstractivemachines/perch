@@ -44,7 +44,31 @@ func (m model) footerControls() []uiControl {
 		return []uiControl{{"↑ previous", "key:up"}, {"↓ next", "key:down"}, {"Enter choose", "key:enter"}, {"Esc close", "key:esc"}}
 	}
 	if m.history {
-		return []uiControl{{"←/h window", "key:left"}, {"→/l window", "key:right"}, {"↑/k previous", "key:up"}, {"↓/j next", "key:down"}, {"Enter current diff", "key:enter"}, {"Esc live", "key:esc"}, {"Menu", "menu"}}
+		if m.historyPreview.record.File != "" {
+			if m.historyPreview.focused {
+				parts := []uiControl{{"←/h history", "key:left"}, {"Esc close diff", "key:esc"}}
+				if m.historyPreview.message != "" {
+					return parts
+				}
+				return append(parts, uiControl{"↑/k scroll", "key:up"}, uiControl{"↓/j scroll", "key:down"}, uiControl{"s staged/unstaged", "key:s"}, uiControl{"v split/unified", "key:v"}, uiControl{"e context", "key:e"}, uiControl{"n next hunk", "key:n"}, uiControl{"p previous hunk", "key:p"})
+			}
+			return []uiControl{{"→/l diff", "key:right"}, {"Enter open", "key:enter"}, {"Esc close diff", "key:esc"}, {"↑/k previous", "key:up"}, {"↓/j next", "key:down"}, {"z directory", "key:z"}, {"[ window", "key:["}, {"] window", "key:]"}}
+		}
+		open := "Enter current diff"
+		parts := []uiControl{{"←/h window", "key:left"}, {"→/l window", "key:right"}, {"↑/k previous", "key:up"}, {"↓/j next", "key:down"}}
+		rows := m.historyRows()
+		if m.historyIndex >= 0 && m.historyIndex < len(rows) {
+			row := rows[m.historyIndex]
+			if row.directory != "" {
+				open = "Enter expand"
+				if m.historyExpanded[row.key()] {
+					open = "Enter collapse"
+				}
+			} else if row.record.File != "" {
+				parts = append(parts, uiControl{"z collapse directory", "key:z"})
+			}
+		}
+		return append(parts, uiControl{open, "key:enter"}, uiControl{"Esc live", "key:esc"}, uiControl{"Menu", "menu"})
 	}
 	if m.search {
 		return []uiControl{{"↑ previous", "key:up"}, {"↓ next", "key:down"}, {"Enter jump", "key:enter"}, {"Clear", "search:clear"}, {"Esc close", "key:esc"}}
@@ -177,6 +201,10 @@ func (m *model) activateAction(action string) tea.Cmd {
 	if action == "" {
 		return nil
 	}
+	if action == "history-focus:list" || action == "history-focus:diff" {
+		m.historyPreview.focused = action == "history-focus:diff"
+		return nil
+	}
 	if action == "menu" {
 		m.menu = !m.menu
 		m.menuIndex = 0
@@ -268,7 +296,7 @@ func (m model) chromeAction(x, y int) string {
 	}
 	if y == m.height-1 {
 		offset := 1
-		if m.diff.Truncated {
+		if m.visibleDiffTruncated() {
 			offset += ansi.StringWidth(" Preview truncated at 512 KiB · ")
 		}
 		return controlAt(m.footerControls(), " · ", x-offset, m.width-offset)
@@ -279,6 +307,18 @@ func (m model) chromeAction(x, y int) string {
 	if m.history {
 		if y == 4 {
 			return controlAt(m.historyControls(), " · ", x-1, m.width-1)
+		}
+		if m.historyPreview.record.File != "" && y == 5 {
+			panes := m.historyGeometry()
+			if x >= panes[1].x-1 && x < panes[1].x+panes[1].w {
+				if action := controlAt(m.historyDiffControls(), " · ", x-panes[1].x, panes[1].w); action != "" {
+					return action
+				}
+				return "history-focus:diff"
+			}
+			if x >= 0 && x < panes[0].x+panes[0].w {
+				return "history-focus:list"
+			}
 		}
 		return ""
 	}

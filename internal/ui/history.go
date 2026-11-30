@@ -199,7 +199,21 @@ func (m *model) pruneHistory() {
 	m.historyRecords = kept
 }
 
-type historyRow struct{ record activityRecord }
+type historyRow struct {
+	record    activityRecord
+	directory string // Nonempty for directory summaries; "." is the worktree root.
+	files     int
+}
+
+func historyDirectoryKey(r activityRecord, directory string) string {
+	return "directory\x00" + r.RepoKey + "\x00" + r.Worktree + "\x00" + directory
+}
+func (r historyRow) key() string {
+	if r.directory != "" {
+		return historyDirectoryKey(r.record, r.directory)
+	}
+	return "record\x00" + r.record.key()
+}
 
 func (m model) historyAllowed(r activityRecord) bool {
 	// Explicit discovery selections remain boundaries for saved observations.
@@ -301,6 +315,7 @@ func (m model) historyCurrent(r activityRecord) string {
 
 type historyViewCache struct {
 	rows         []historyRow
+	files, trees int
 	revision     uint64
 	count, hours int
 	scope        string
@@ -315,12 +330,7 @@ func (m *model) cacheHistoryRows() {
 	if m.validHistoryCache() {
 		return
 	}
-	rows := m.buildHistoryRows()
-	expires := m.activityNow().Add(m.historyDuration())
-	for _, row := range rows {
-		expires = minTime(expires, row.record.At.Add(m.historyDuration()))
-	}
-	m.historyCache = &historyViewCache{rows: rows, revision: m.historyRevision, count: len(m.historyRecords), hours: m.historyWindow(), scope: m.scope, expires: expires}
+	m.historyCache = m.buildHistoryView()
 }
 func minTime(a, b time.Time) time.Time {
 	if b.Before(a) {
@@ -334,87 +344,127 @@ func (m model) historyRows() []historyRow {
 	}
 	return m.buildHistoryRows()
 }
-func (m model) buildHistoryRows() []historyRow {
-	// Build groups from matching records so clean/removed worktrees survive live filters.
-	records := map[string]activityRecord{}
-	for key, r := range m.historyRecords {
-		if elapsedAge(m.activityNow(), r.At, m.historyDuration()) != "" && m.historyAllowed(r) {
-			records[key] = r
-		}
+
+// Compare observations by recency with a stable path-based tie-break. A file
+// keeps its worktree identity even when its rows interleave with other worktrees.
+func compareHistoryRecords(a, b activityRecord) int {
+	if c := b.At.Compare(a.At); c != 0 {
+		return c
 	}
+	if c := strings.Compare(a.RepoKey, b.RepoKey); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Worktree, b.Worktree); c != 0 {
+		return c
+	}
+	return strings.Compare(a.File, b.File)
+}
+func (m model) buildHistoryRows() []historyRow {
+	return m.buildHistoryView().rows
+}
+
+func (m model) buildHistoryView() *historyViewCache {
+	// Summaries use their newest observation. Directory identities include the
+	// worktree so matching relative paths never combine unrelated file activity.
 	repos := map[string]activityRecord{}
-	trees := map[string]map[string]activityRecord{}
-	files := map[string][]activityRecord{}
-	for _, r := range records {
-		if old, ok := repos[r.RepoKey]; !ok || r.At.After(old.At) {
-			parent := r
-			parent.Worktree, parent.File = "", ""
-			repos[r.RepoKey] = parent
-		}
-		if r.Worktree == "" {
+	activity := map[string][]historyRow{}
+	directories := map[string][]activityRecord{}
+	trees := map[string]bool{}
+	now, window := m.activityNow(), m.historyDuration()
+	view := &historyViewCache{revision: m.historyRevision, count: len(m.historyRecords), hours: m.historyWindow(), scope: m.scope, expires: now.Add(window)}
+	for _, r := range m.historyRecords {
+		if elapsedAge(now, r.At, window) == "" || !m.historyAllowed(r) {
 			continue
 		}
-		if trees[r.RepoKey] == nil {
-			trees[r.RepoKey] = map[string]activityRecord{}
+		if old, ok := repos[r.RepoKey]; !ok || compareHistoryRecords(r, old) < 0 {
+			repos[r.RepoKey] = r
 		}
-		if old, ok := trees[r.RepoKey][r.Worktree]; !ok || r.At.After(old.At) || (r.At.Equal(old.At) && r.File == "") {
-			parent := r
-			parent.File = ""
+		// Counts and expiry include hidden files, not only the displayed rows.
+		view.expires = minTime(view.expires, r.At.Add(window))
+		if r.Worktree != "" {
+			trees[r.Worktree] = true
 			if r.File != "" {
-				parent.Action = "updated"
+				key := historyDirectoryKey(r, filepath.Dir(r.File))
+				directories[key] = append(directories[key], r)
+				view.files++
+			} else {
+				activity[r.RepoKey] = append(activity[r.RepoKey], historyRow{record: r})
 			}
-			trees[r.RepoKey][r.Worktree] = parent
-		}
-		if r.File != "" {
-			files[r.RepoKey+"\x00"+r.Worktree] = append(files[r.RepoKey+"\x00"+r.Worktree], r)
 		}
 	}
-	sorted := func(records []activityRecord) {
-		slices.SortFunc(records, func(a, b activityRecord) int {
-			if c := b.At.Compare(a.At); c != 0 {
+	view.trees = len(trees)
+	for _, files := range directories {
+		slices.SortFunc(files, compareHistoryRecords)
+		latest := files[0]
+		directory := filepath.Dir(latest.File)
+		latest.File = ""
+		activity[latest.RepoKey] = append(activity[latest.RepoKey], historyRow{record: latest, directory: directory, files: len(files)})
+	}
+	groups := slices.Collect(maps.Values(repos))
+	slices.SortFunc(groups, compareHistoryRecords)
+	rows := make([]historyRow, 0, len(m.historyRecords)+len(groups))
+	for _, latest := range groups {
+		header := latest
+		header.Worktree, header.File, header.Branch, header.TreeKind = "", "", "", ""
+		rows = append(rows, historyRow{record: header})
+		entries := activity[latest.RepoKey]
+		slices.SortFunc(entries, func(a, b historyRow) int {
+			if c := compareHistoryRecords(a.record, b.record); c != 0 {
 				return c
 			}
-			if c := strings.Compare(a.RepoKey, b.RepoKey); c != 0 {
-				return c
-			}
-			if c := strings.Compare(a.Worktree, b.Worktree); c != 0 {
-				return c
-			}
-			return strings.Compare(a.File, b.File)
+			return strings.Compare(a.directory, b.directory)
 		})
-	}
-	repoRows := slices.Collect(maps.Values(repos))
-	sorted(repoRows)
-	var rows []historyRow
-	for _, repo := range repoRows {
-		rows = append(rows, historyRow{record: repo})
-		treeRows := slices.Collect(maps.Values(trees[repo.RepoKey]))
-		sorted(treeRows)
-		for _, tree := range treeRows {
-			rows = append(rows, historyRow{record: tree})
-			fileRows := files[tree.RepoKey+"\x00"+tree.Worktree]
-			sorted(fileRows)
-			for _, file := range fileRows {
-				rows = append(rows, historyRow{record: file})
+		for _, entry := range entries {
+			rows = append(rows, entry)
+			if entry.directory != "" && m.historyExpanded[entry.key()] {
+				for _, file := range directories[entry.key()] {
+					rows = append(rows, historyRow{record: file})
+				}
 			}
 		}
 	}
-	return rows
+	view.rows = rows
+	return view
 }
 
 // Format visible rows only; navigation and grouping need record metadata.
-func (m model) historyRowText(r activityRecord) string {
-	if r.Worktree == "" {
-		return repoIcon + " " + safe(r.RepoName) + " · " + shortPath(r.RepoPath)
-	}
-	if r.File != "" {
-		return "    " + fileTypeIcon(r.File).glyph + " " + safe(r.File) + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
-	}
+func historyWorktreeContext(r activityRecord) string {
 	name := r.Branch
 	if name == "" {
-		name = filepath.Base(r.Worktree)
+		name = shortPath(r.Worktree)
 	}
-	return "  " + worktreeIcon + " " + safe(name) + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
+	context := branchIcon + " " + safe(name)
+	if r.Branch == "" {
+		context = worktreeIcon + " " + safe(name)
+	}
+	if r.TreeKind != "" {
+		context = "[" + safe(r.TreeKind) + "] " + context
+	}
+	return context
+}
+func (m model) historyRowText(r activityRecord) string {
+	if r.Worktree == "" {
+		return bold + cyan + repoIcon + " " + safe(r.RepoName) + reset + muted + " · " + shortPath(r.RepoPath) + reset
+	}
+	context := historyWorktreeContext(r)
+	if r.File != "" {
+		return "      " + fileTypeIcon(r.File).glyph + " " + safe(filepath.Base(r.File)) + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
+	}
+	return "  " + worktreeIcon + " " + context + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
+}
+func (m model) historyEntryText(row historyRow) string {
+	if row.directory == "" {
+		return m.historyRowText(row.record)
+	}
+	marker := "+"
+	if m.historyExpanded[row.key()] {
+		marker = "−"
+	}
+	count := fmt.Sprintf("%d files", row.files)
+	if row.files == 1 {
+		count = "1 file"
+	}
+	return "  " + marker + " " + folderIcon + " " + safe(filepath.ToSlash(row.directory)) + "/" + muted + " · " + historyWorktreeContext(row.record) + " · " + count + reset
 }
 func (m model) historyControls() []uiControl {
 	parts := []uiControl{{"HISTORY", ""}}
@@ -425,36 +475,44 @@ func (m model) historyControls() []uiControl {
 		}
 		parts = append(parts, uiControl{label, fmt.Sprintf("history:%d", hours)})
 	}
-	return parts
+	return append(parts, uiControl{muted + "repo ↓ / activity ↓" + reset, ""})
 }
 func (m model) historyDetail() string {
 	if m.historyMessage != "" {
 		return m.historyMessage
 	}
-	files, trees := map[string]bool{}, map[string]bool{}
-	for _, row := range m.historyRows() {
-		if row.record.File != "" {
-			files[row.record.key()] = true
-		}
-		if row.record.Worktree != "" {
-			trees[row.record.Worktree] = true
-		}
-	}
-	return fmt.Sprintf("Last %d hours · %d files · %d worktrees · observed activity", m.historyWindow(), len(files), len(trees))
+	m.cacheHistoryRows()
+	return fmt.Sprintf("Last %d hours · %d files · %d worktrees · observed activity", m.historyWindow(), m.historyCache.files, m.historyCache.trees)
 }
-func (m model) historyStart() int { return max(0, m.historyIndex-max(1, m.bodyHeight())+1) }
+func (m model) historyStart() int { return max(0, m.historyIndex-max(1, m.historyGeometry()[0].h)+1) }
 func (m model) historyLines() []string {
 	lines := []string{" " + controlText(m.historyControls(), " · ")}
+	if m.historyPreview.record.File != "" {
+		return append(lines, m.historyPreviewLines()...)
+	}
+	return append(lines, m.historyListLines(m.width, m.bodyHeight())...)
+}
+func (m model) historyListLines(width, height int) []string {
+	var lines []string
 	rows := m.historyRows()
 	if len(rows) == 0 {
 		return append(lines, muted+" No observed activity in this window. History builds as changes happen."+reset)
 	}
-	for i := m.historyStart(); i < len(rows) && len(lines) <= m.bodyHeight(); i++ {
+	for i := m.historyStart(); i < len(rows) && len(lines) < height; i++ {
 		row := rows[i]
 		age := elapsedAge(m.activityNow(), row.record.At, m.historyDuration())
-		available := max(0, m.width-listGutterWidth-ansi.StringWidth(age)-4)
-		text := fit(m.historyRowText(row.record), available) + " · " + age
-		lines = append(lines, m.listRow(text, row.record.At, i == m.historyIndex, 0, m.width))
+		if (row.record.Worktree == "" || row.directory != "") && m.historyPreview.record.File == "" {
+			age = "updated " + age
+		}
+		available := max(0, width-listGutterWidth-ansi.StringWidth(age)-4)
+		text := fit(m.historyEntryText(row), available) + " · " + age
+		if width < 40 {
+			text = fit(m.historyEntryText(row), width-listGutterWidth)
+		}
+		if i == m.historyIndex {
+			text = ansi.Strip(text)
+		}
+		lines = append(lines, m.listRow(text, row.record.At, i == m.historyIndex, 0, width))
 	}
 	return lines
 }
@@ -466,6 +524,9 @@ func (m *model) setHistoryWindow(hours int) {
 	m.clock = time.Now()
 }
 func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
+	if handled, cmd := m.historyPreviewKey(key); handled {
+		return m, cmd
+	}
 	switch key {
 	case "esc", "H":
 		m.history = false
@@ -492,10 +553,10 @@ func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
 			delta = -1
 		}
 		if key == "pgup" {
-			delta = -m.bodyHeight()
+			delta = -m.historyGeometry()[0].h
 		}
 		if key == "pgdown" {
-			delta = m.bodyHeight()
+			delta = m.historyGeometry()[0].h
 		}
 		if key == "g" || key == "home" {
 			m.historyIndex = 0
@@ -508,6 +569,8 @@ func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
 	case "enter":
 		cmd := m.openHistoryRow()
 		return m, cmd
+	case "z":
+		m.toggleHistoryDirectory()
 	case "o":
 		switch m.scope {
 		case "owned":
@@ -528,12 +591,56 @@ func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+func (m *model) toggleHistoryDirectory() {
+	rows := m.historyRows()
+	if m.historyIndex < 0 || m.historyIndex >= len(rows) {
+		return
+	}
+	row := rows[m.historyIndex]
+	if row.directory == "" {
+		if row.record.File == "" {
+			return
+		}
+		row.directory = filepath.Dir(row.record.File)
+	}
+	key := row.key()
+	m.historyExpanded = maps.Clone(m.historyExpanded)
+	if m.historyExpanded == nil {
+		m.historyExpanded = map[string]bool{}
+	}
+	if m.historyExpanded[key] {
+		delete(m.historyExpanded, key)
+	} else {
+		m.historyExpanded[key] = true
+	}
+	// Keep focus on the summary when its children disappear.
+	for i, candidate := range rows {
+		if candidate.key() == key {
+			m.historyIndex = i
+			break
+		}
+	}
+	m.historyMessage = ""
+	m.historyCache = nil
+}
+
 func (m *model) openHistoryRow() tea.Cmd {
 	rows := m.historyRows()
 	if m.historyIndex < 0 || m.historyIndex >= len(rows) {
 		return nil
 	}
-	r := rows[m.historyIndex].record
+	row := rows[m.historyIndex]
+	if row.directory != "" {
+		m.toggleHistoryDirectory()
+		return nil
+	}
+	r := row.record
+	if r.File != "" {
+		m.historyPreview = historyDiffPreview{record: r, focused: true}
+		m.historyMessage = ""
+		return m.loadHistoryDiff()
+	}
 	if m.snapshot.Cached {
 		m.historyMessage = "Live state is still loading."
 		return nil
@@ -548,16 +655,6 @@ func (m *model) openHistoryRow() tea.Cmd {
 			}
 			if w.Missing || w.Error != "" {
 				break
-			}
-			if r.File != "" {
-				found := false
-				for _, c := range changesOf(w) {
-					found = found || c.Path == r.File
-				}
-				if !found {
-					m.historyMessage = "No current diff for this file. History records activity, not saved file contents."
-					return nil
-				}
 			}
 			return m.openResult(searchResult{repo: ri, tree: wi, path: r.File})
 		}

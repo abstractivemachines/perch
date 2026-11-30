@@ -400,34 +400,39 @@ func (m *model) scheduleStream() tea.Cmd {
 		generation, key, change := m.generation, section.key, section.change
 		m.cancelDiff, m.loadingKey = cancel, key
 		return func() tea.Msg {
-			diff, err := monitor.FileDiff(ctx, key.worktree, change, key.staged)
-			var prepared *preparedDiff
-			heights := [4]int{1, 1, 1, 1}
-			if err == nil && ctx.Err() == nil {
-				prepared = prepareDiff(diff.Text, key.path)
-				if diff.Text != "" {
-					for shape := range heights {
-						if ctx.Err() != nil {
-							break
-						}
-						heights[shape] = len(prepared.plans[shape].rows)
-						if diff.Truncated {
-							heights[shape]++
-						}
-					}
-				}
-			}
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			memory := len(diff.Text)
-			if prepared != nil {
-				memory += prepared.memoryBytes()
-			}
-			return diffMsg{generation: generation, key: key, diff: diff, err: err, prepared: prepared, heights: heights, memory: memory}
+			return readDiffPreview(ctx, generation, key, change)
 		}
 	}
 	return nil
+}
+
+// Read and prepare one bounded preview off the UI thread for either view.
+func readDiffPreview(ctx context.Context, generation int, key diffKey, change monitor.Change) diffMsg {
+	diff, err := monitor.FileDiff(ctx, key.worktree, change, key.staged)
+	var prepared *preparedDiff
+	heights := [4]int{1, 1, 1, 1}
+	if err == nil && ctx.Err() == nil {
+		prepared = prepareDiff(diff.Text, key.path)
+		if diff.Text != "" {
+			for shape := range heights {
+				if ctx.Err() != nil {
+					break
+				}
+				heights[shape] = len(prepared.plans[shape].rows)
+				if diff.Truncated {
+					heights[shape]++
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	memory := len(diff.Text)
+	if prepared != nil {
+		memory += prepared.memoryBytes()
+	}
+	return diffMsg{generation: generation, key: key, diff: diff, err: err, prepared: prepared, heights: heights, memory: memory}
 }
 
 func (m *model) acceptStreamDiff(msg diffMsg) {

@@ -293,21 +293,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	if m.history {
-		if e.Y >= 5 && e.Y < 5+m.bodyHeight() {
-			if wheel && vertical {
-				m.historyIndex = max(0, min(m.historyIndex+step, len(m.historyRows())-1))
-				m.historyMessage = ""
-			}
-			if click {
-				index := m.historyStart() + e.Y - 5
-				if index < len(m.historyRows()) {
-					m.historyIndex = index
-					m.historyMessage = ""
-					return m.openHistoryRow()
-				}
-			}
-		}
-		return nil
+		return m.historyMouse(e, wheel, click, vertical, step)
 	}
 	if m.help || m.config || m.branches || m.ownership {
 		if wheel && vertical && e.Y >= 6 && e.Y < m.height-2 {

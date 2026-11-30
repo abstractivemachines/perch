@@ -80,16 +80,16 @@ func TestHistoryWindowsKeyboardMouseAndSavedPreference(t *testing.T) {
 	}
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'H'})
 	m = next.(model)
-	if !m.history || m.historyWindow() != 12 || len(m.historyRows()) != 3 {
+	if !m.history || m.historyWindow() != 12 || len(m.historyRows()) != 2 || !strings.Contains(m.historyDetail(), "1 files") {
 		t.Fatal("history did not open with the 12-hour default")
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	m = next.(model)
-	if m.historyWindow() != 24 || len(m.historyRows()) != 4 {
+	if m.historyWindow() != 24 || len(m.historyRows()) != 2 || !strings.Contains(m.historyDetail(), "2 files") {
 		t.Fatal("24-hour range did not include older file")
 	}
 	m = clickAt(m, ansi.StringWidth(strings.Split(ansi.Strip(" "+controlText(m.historyControls(), " · ")), "48h")[0])+1, 4)
-	if m.historyWindow() != 48 || len(m.historyRows()) != 5 {
+	if m.historyWindow() != 48 || len(m.historyRows()) != 2 || !strings.Contains(m.historyDetail(), "3 files") {
 		t.Fatal("mouse did not select 48-hour range")
 	}
 	if m.activityTimeLabel(now.Add(-20*time.Hour)) != "" {
@@ -123,14 +123,15 @@ func TestHistoryRetainsCleanFilesAndRemovedWorktrees(t *testing.T) {
 	m.recordSnapshotActivity(clean)
 	m.snapshot = clean
 	m.history = true
+	expandHistoryDirectories(&m)
 	rows := m.historyRows()
-	if len(rows) != 3 || !strings.Contains(m.historyRowText(rows[2].record), "now clean") {
+	if len(rows) != 4 || !strings.Contains(m.historyRowText(rows[3].record), "now clean") {
 		t.Fatalf("clean file vanished from history: %+v", rows)
 	}
-	m.historyIndex = 2
+	m.historyIndex = 3
 	next, cmd := m.historyKey("enter")
 	m = next.(model)
-	if !m.history || cmd != nil || !strings.Contains(m.historyMessage, "No current diff") {
+	if !m.history || cmd != nil || !strings.Contains(m.historyPreview.message, "No current diff") {
 		t.Fatal("historical clean file opened an unrelated diff")
 	}
 	removed := copyActivitySnapshot(clean)
@@ -138,14 +139,14 @@ func TestHistoryRetainsCleanFilesAndRemovedWorktrees(t *testing.T) {
 	m.recordSnapshotActivity(removed)
 	m.snapshot = removed
 	rows = m.historyRows()
-	if len(rows) != 3 || !strings.Contains(m.historyRowText(rows[1].record), "worktree removed") {
+	if len(rows) != 4 || !strings.Contains(m.historyRowText(rows[1].record), "worktree removed") {
 		t.Fatal("removed worktree lost its activity history")
 	}
 	missing := copyActivitySnapshot(removed)
 	missing.Repositories = nil
 	m.recordSnapshotActivity(missing)
 	m.snapshot = missing
-	if len(m.historyRows()) != 3 {
+	if len(m.historyRows()) != 4 {
 		t.Fatal("removed repository lost its history")
 	}
 	m.opts.Roots = []string{filepath.Join(t.TempDir(), "unrelated")}

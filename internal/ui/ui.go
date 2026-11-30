@@ -119,7 +119,11 @@ type model struct {
 	historyHours, historyIndex                      int
 	historyMessage, historyPath, historyError       string
 	historyRecords                                  map[string]activityRecord
+	historyExpanded                                 map[string]bool
 	historyCache                                    *historyViewCache
+	historyPreview                                  historyDiffPreview
+	historyDiffGeneration                           int
+	cancelHistoryDiff                               context.CancelFunc
 	historyWriter                                   *historyWriter
 	historyRevision, historySaved                   uint64
 	historySavePending, historySaving               bool
@@ -317,6 +321,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	next, cmd := m.update(message)
 	updated := next.(model)
+	cmd = tea.Batch(cmd, updated.reconcileHistoryPreview(message))
 	if updated.paused && m.paused && m.scroll != updated.scroll {
 		updated.pausedDiff = true
 	}
@@ -335,7 +340,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			before := m.historyRows()
 			if m.historyIndex < len(before) && updated.historyIndex == m.historyIndex && updated.historyWindow() == m.historyWindow() {
 				for i, row := range rows {
-					if row.record.key() == before[m.historyIndex].record.key() {
+					if row.key() == before[m.historyIndex].key() {
 						updated.historyIndex = i
 						break
 					}
@@ -360,6 +365,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
+	case historyDiffMsg:
+		m.acceptHistoryDiff(diffMsg(msg))
+		return m, nil
 	case tea.PasteMsg:
 		if m.search {
 			m.appendQuery(msg.String())
@@ -897,7 +905,7 @@ func (m model) View() tea.View {
 		lines = append(lines, m.dashboardLines()...)
 	}
 	footer := m.footer()
-	if m.diff.Truncated {
+	if m.visibleDiffTruncated() {
 		footer = " Preview truncated at 512 KiB · " + footer
 	}
 	errors := append([]string{}, m.snapshot.Warnings...)
@@ -1014,6 +1022,11 @@ func (m model) infoLines() []string {
 			"           ○ maroon 5–60m · brown 1–2h · dark blue 2–12h",
 			"           Markers and dashboard ages disappear after 12 hours.",
 			" H                   Activity history · 12 / 24 / 48 hours (saved window)",
+			" History directories start collapsed; Enter / click expands, z toggles.",
+			" History files: Enter / click opens a diff beside the list.",
+			" Preview: h/l or Tab switches panes; [/] selects the history window.",
+			"          j/k scrolls, s comparison, v layout, e context, n/p hunks.",
+			"          Esc closes the preview; Esc again returns to the dashboard.",
 			" Diff hunks: → added on right · ← removed from left · ↔ replaced",
 			" Hunk dots/times track changed patch content since the previous view.",
 			" First view establishes a baseline; arrows are indicators, not actions.",

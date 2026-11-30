@@ -40,6 +40,9 @@ func menuChoose(t *testing.T, m model, label string) model {
 	return m
 }
 func cancelModel(m model) {
+	if m.cancelHistoryDiff != nil {
+		m.cancelHistoryDiff()
+	}
 	if m.cancelDiff != nil {
 		m.cancelDiff()
 	}
