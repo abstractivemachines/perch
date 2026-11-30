@@ -3,7 +3,7 @@ package ui
 import (
 	tea "charm.land/bubbletea/v2"
 	"fmt"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 	"strings"
 	"testing"
 	"time"

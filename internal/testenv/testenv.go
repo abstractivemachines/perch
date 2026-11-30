@@ -12,7 +12,7 @@ import (
 // Main runs m in a sandbox and returns its exit code.
 //
 // t.TempDir lives under TMPDIR, which is a symlink on macOS (/var is
-// /private/var). Treeline reports resolved paths, so fixtures start from a
+// /private/var). Perch reports resolved paths, so fixtures start from a
 // resolved TMPDIR. HOME, cache, state, Git and gh configuration default to an
 // empty sandbox, so a test that forgets to isolate one cannot read or overwrite
 // the developer's own files or account; tests still override them with Setenv.
@@ -22,7 +22,7 @@ func Main(m *testing.M) int {
 	if dir, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		os.Setenv("TMPDIR", dir)
 	}
-	sandbox, err := os.MkdirTemp("", "treeline-test-")
+	sandbox, err := os.MkdirTemp("", "perch-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

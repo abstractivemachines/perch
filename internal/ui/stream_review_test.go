@@ -2,7 +2,7 @@ package ui
 
 import (
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 	"path/filepath"
 	"strings"
 	"testing"

@@ -1,4 +1,4 @@
-module github.com/abstractivemachines/treeline
+module github.com/abstractivemachines/perch
 
 go 1.26.0
 

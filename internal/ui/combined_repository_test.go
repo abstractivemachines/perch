@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -172,7 +172,7 @@ func TestCombinedRepositoryKeepsMainBranchAndStatusAtDefaultWidths(t *testing.T)
 		m := combinedRepositoryModel()
 		m.width, m.stacked = width, false
 		w := &m.snapshot.Repositories[0].Worktrees[0]
-		w.Path = "/src/team/treeline"
+		w.Path = "/src/team/perch"
 		w.Branch = "main"
 		text := ansi.Strip(m.navigationLines()[0].text)
 		if !strings.Contains(text, branchIcon+" main · changed") {

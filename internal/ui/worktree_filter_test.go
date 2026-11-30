@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 )
 
 func TestLinkedToggleKeepsOtherFiltersAndPersistsThem(t *testing.T) {

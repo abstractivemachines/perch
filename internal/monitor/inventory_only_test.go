@@ -28,9 +28,9 @@ func TestOtherInventorySkipsStatusUnlessExplicitlySelected(t *testing.T) {
 	}
 	scratch := t.TempDir()
 	log := filepath.Join(scratch, "calls")
-	t.Setenv("TREELINE_REAL_GIT", realGit)
-	t.Setenv("TREELINE_GIT_LOG", log)
-	if err := os.WriteFile(filepath.Join(scratch, "git"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TREELINE_GIT_LOG\"\nexec \"$TREELINE_REAL_GIT\" \"$@\"\n"), 0755); err != nil {
+	t.Setenv("PERCH_REAL_GIT", realGit)
+	t.Setenv("PERCH_GIT_LOG", log)
+	if err := os.WriteFile(filepath.Join(scratch, "git"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PERCH_GIT_LOG\"\nexec \"$PERCH_REAL_GIT\" \"$@\"\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", scratch+string(os.PathListSeparator)+os.Getenv("PATH"))

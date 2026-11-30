@@ -14,7 +14,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 )
 
 type Options struct {
@@ -910,7 +910,7 @@ func (m model) View() tea.View {
 		m.cacheHistoryRows()
 	}
 	if m.width < 60 || m.height < 12 {
-		v := tea.NewView("Treeline needs a terminal at least 60 × 12.\nResize, or press q to quit.")
+		v := tea.NewView("Perch needs a terminal at least 60 × 12.\nResize, or press q to quit.")
 		v.AltScreen = true
 		return v
 	}
@@ -932,7 +932,7 @@ func (m model) View() tea.View {
 	if !m.snapshot.ObservedAt.IsZero() {
 		stamp = "observed " + m.snapshot.ObservedAt.Local().Format("15:04:05")
 	}
-	title := cyan + " TREELINE " + reset + state + muted + "  ·  " + stamp + "  ·  local Git" + reset
+	title := cyan + " PERCH " + reset + state + muted + "  ·  " + stamp + "  ·  local Git" + reset
 	lines = append(lines, fit(title, m.width-8)+cyan+" [Menu] "+reset)
 	lines = append(lines, m.scopeLine())
 	progress := ""

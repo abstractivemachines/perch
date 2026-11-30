@@ -58,64 +58,7 @@ func uiStatePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "treeline", "ui.json"), nil
-}
-
-// formerStateName is the state directory used before the project was renamed
-// from Branchwatch to Treeline.
-const formerStateName = "branchwatch"
-
-// migrateFormerState moves settings and activity history saved under the
-// former name, so the rename does not reset preferences or history. A former
-// directory that is a symlink to a directory moves as a link, keeping its
-// target. An existing Treeline directory always wins: then leftover history
-// sessions (randomly named, merged when history loads) are adopted, and the
-// remaining former directory is reported on every launch rather than ignored,
-// whether the move failed earlier or an old dashboard recreated it.
-func migrateFormerState() error {
-	base, err := stateRoot()
-	if err != nil {
-		return err
-	}
-	current, former := filepath.Join(base, "treeline"), filepath.Join(base, formerStateName)
-	if info, err := os.Stat(former); err != nil || !info.IsDir() {
-		return nil
-	}
-	if _, err := os.Lstat(current); os.IsNotExist(err) {
-		err := os.Rename(former, current)
-		if err == nil || os.IsNotExist(err) {
-			return nil // Moved, or another dashboard moved it first.
-		}
-		if _, statErr := os.Lstat(current); statErr != nil {
-			return err
-		}
-		// Another dashboard created the Treeline directory first; fall through.
-	}
-	adoptFormerSessions(filepath.Join(former, "activity"), filepath.Join(current, "activity"))
-	return fmt.Errorf("saved state remains in %s; Treeline uses %s, so remove the old directory once nothing there is needed", former, current)
-}
-
-// adoptFormerSessions moves history session snapshots, and the fingerprint key
-// when the new directory has none, from the former activity directory.
-func adoptFormerSessions(from, to string) {
-	entries, err := os.ReadDir(from)
-	if err != nil {
-		return
-	}
-	if os.MkdirAll(to, 0700) != nil {
-		return
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		session := strings.HasPrefix(name, "session-") && strings.HasSuffix(name, ".json")
-		if !session && name != "fingerprint.key" || !entry.Type().IsRegular() {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(to, name)); err == nil {
-			continue // Never replace a current file.
-		}
-		_ = os.Rename(filepath.Join(from, name), filepath.Join(to, name))
-	}
+	return filepath.Join(base, "perch", "ui.json"), nil
 }
 
 func loadUIState(path string) (uiState, error) {
@@ -380,7 +323,6 @@ func preferenceSet(ids []string) map[string]bool {
 }
 
 func (m *model) restoreUIState() {
-	migrationErr := migrateFormerState()
 	var err error
 	m.statePath, err = uiStatePath()
 	if err == nil {
@@ -404,8 +346,6 @@ func (m *model) restoreUIState() {
 	}
 	if err != nil && !os.IsNotExist(err) {
 		m.stateError = "UI settings: " + err.Error()
-	} else if migrationErr != nil {
-		m.stateError = "Settings from " + formerStateName + ": " + migrationErr.Error()
 	}
 }
 

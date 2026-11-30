@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 	"github.com/charmbracelet/x/ansi"
 )
 

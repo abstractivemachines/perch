@@ -405,13 +405,13 @@ func TestPartialScanStillSavesInventory(t *testing.T) {
 func TestCacheFollowsXDGCacheHomeOnEveryPlatform(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", base)
-	if file, _, err := cacheFile("", []string{"/repo"}, nil); err != nil || filepath.Dir(file) != filepath.Join(base, "treeline") {
+	if file, _, err := cacheFile("", []string{"/repo"}, nil); err != nil || filepath.Dir(file) != filepath.Join(base, "perch") {
 		t.Fatalf("cache file %s: %v", file, err)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", "relative/ignored")
-	if file, _, err := cacheFile("", []string{"/repo"}, nil); err != nil || filepath.Dir(file) != filepath.Join(home, ".cache", "treeline") {
+	if file, _, err := cacheFile("", []string{"/repo"}, nil); err != nil || filepath.Dir(file) != filepath.Join(home, ".cache", "perch") {
 		t.Fatalf("fallback cache file %s: %v", file, err)
 	}
 }

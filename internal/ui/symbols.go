@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/abstractivemachines/treeline/internal/monitor"
+import "github.com/abstractivemachines/perch/internal/monitor"
 
 const selectionMark = "▌"
 

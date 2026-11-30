@@ -39,7 +39,7 @@ func cacheFile(directory string, paths, roots []string) (string, string, error) 
 		if err != nil {
 			return "", "", err
 		}
-		directory = filepath.Join(base, "treeline")
+		directory = filepath.Join(base, "perch")
 	}
 	normalize := func(values []string) ([]string, error) {
 		result := []string{}

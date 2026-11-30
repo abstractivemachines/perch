@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -72,8 +72,8 @@ func TestRepositoryContextMouseAndCollapsedSelection(t *testing.T) {
 func TestRepositoryPathsStayReadableBoundedAndEscaped(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	path := filepath.Join(home, "src", "abstractivemachines", "treeline")
-	if got := compactRepositoryPath(path, 30); got != "…/abstractivemachines/treeline" {
+	path := filepath.Join(home, "src", "abstractivemachines", "perch")
+	if got := compactRepositoryPath(path, 30); got != "…/abstractivemachines/perch" {
 		t.Fatalf("owner/name lost in normal path: %q", got)
 	}
 	for _, path := range []string{

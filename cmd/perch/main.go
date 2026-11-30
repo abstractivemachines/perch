@@ -13,8 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/abstractivemachines/treeline/internal/monitor"
-	"github.com/abstractivemachines/treeline/internal/ui"
+	"github.com/abstractivemachines/perch/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/ui"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -38,10 +38,10 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		command, args = "", []string{"--help"}
 	}
 	if command != "" && command != "status" && command != "watch" {
-		fmt.Fprintf(errOut, "Unknown command %q. Use treeline --help.\n", command)
+		fmt.Fprintf(errOut, "Unknown command %q. Use perch --help.\n", command)
 		return 2
 	}
-	flags := flag.NewFlagSet("treeline", flag.ContinueOnError)
+	flags := flag.NewFlagSet("perch", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	var repos paths
 	var roots paths
@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	interval := flags.Duration("interval", 0, "optional reconciliation interval; 0 disables polling (default)")
 	workers := flags.Int("workers", 4, "maximum concurrent worktree inspections (1–32)")
 	flags.Usage = func() {
-		fmt.Fprint(errOut, "Treeline — watch branches, worktrees, and file diffs.\n\nUsage: treeline [watch|status] [flags]\n\nDashboard: discover repositories under home, regardless of launch directory.\nStatus/JSON: current repository when inside one; discover under home otherwise.\nUse --repo or --root to limit either view.\nInteractive dashboard in a terminal, status when piped.\n\n")
+		fmt.Fprint(errOut, "Perch — watch branches, worktrees, and file diffs.\n\nUsage: perch [watch|status] [flags]\n\nDashboard: discover repositories under home, regardless of launch directory.\nStatus/JSON: current repository when inside one; discover under home otherwise.\nUse --repo or --root to limit either view.\nInteractive dashboard in a terminal, status when piped.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

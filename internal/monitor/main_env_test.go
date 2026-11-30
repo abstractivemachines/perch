@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/abstractivemachines/treeline/internal/testenv"
+	"github.com/abstractivemachines/perch/internal/testenv"
 )
 
 func TestMain(m *testing.M) {

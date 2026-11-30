@@ -13,7 +13,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 )
 
 // finishUIStateSaves runs the saves an action queued, as the program would,
@@ -550,5 +550,16 @@ func TestFileListFormatsOnlyVisibleRows(t *testing.T) {
 	}
 	if len(m.fileEntryLayout()) != len(m.fileEntries(80)) {
 		t.Fatal("row structure differs from the formatted list")
+	}
+}
+
+// Saved hunk baselines are checked against this ID; changing the label
+// silently discards every saved baseline.
+func TestFingerprintKeyIDIsStable(t *testing.T) {
+	key := make([]byte, 32)
+	hunkFingerprintKey.Store(&key)
+	t.Cleanup(func() { hunkFingerprintKey.Store(nil) })
+	if got := fingerprintKeyID(); got != "4f507853195aa4bd" {
+		t.Fatalf("fingerprint key ID changed to %s", got)
 	}
 }

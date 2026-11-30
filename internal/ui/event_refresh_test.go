@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/treeline/internal/monitor"
+	"github.com/abstractivemachines/perch/internal/monitor"
 )
 
 func TestNoPollingWhenIntervalIsDisabled(t *testing.T) {
@@ -98,7 +98,7 @@ func TestIncrementalCacheRetryClearsOnlyPreviousCacheWarning(t *testing.T) {
 	m := testModel()
 	m.opts = Options{Paths: []string{repo}, Workers: 1, Offline: true}
 	m.snapshot = monitor.Refresh(m.ctx, m.opts.Paths, nil, 1, monitor.Identity{}, nil)
-	cacheDir := filepath.Join(cache, "treeline")
+	cacheDir := filepath.Join(cache, "perch")
 	if err := os.WriteFile(cacheDir, []byte("blocks directory creation"), 0600); err != nil {
 		t.Fatal(err)
 	}
