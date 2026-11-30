@@ -92,3 +92,7 @@ make build   # builds ./bin/perch
 ```
 
 The code is split in two: `internal/monitor` talks to Git and the filesystem, and `internal/ui` is the terminal app, built on Bubble Tea.
+
+## License
+
+Perch is MIT licensed. See [LICENSE](LICENSE).
