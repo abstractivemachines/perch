@@ -79,7 +79,7 @@ func TestStackedLayoutKeepsNavigationVisibleAndUsesFullDiffWidth(t *testing.T) {
 	}
 	view := ansi.Strip(m.View().Content)
 	navigation, diff, found := strings.Cut(view, "3 DIFF")
-	if !found || !strings.Contains(navigation, "1 WORKTREES") || !strings.Contains(navigation, "2 FILES") || !strings.Contains(navigation, "▌ "+worktreeIcon+" [linked] "+branchIcon+" feature-20") || !strings.Contains(navigation, "▌ "+statusGlyph(".")+" "+statusGlyph("M")+" "+fileTypeIcon("file-20.txt").glyph+" file-20.txt") {
+	if !found || !strings.Contains(navigation, "1 WORKTREES") || !strings.Contains(navigation, "2 FILES") || !strings.Contains(navigation, "▌       "+worktreeIcon+" [linked] "+branchIcon+" feature-20") || !strings.Contains(navigation, "▌   "+statusGlyph(".")+" "+statusGlyph("M")+" "+fileTypeIcon("file-20.txt").glyph+" file-20.txt") {
 		t.Fatalf("navigation or selected rows are missing above the diff:\n%s", view)
 	}
 	if !strings.Contains(diff, "FULL-WIDTH-END") {
@@ -125,7 +125,7 @@ func TestFileSelectionGenerationAndStaleResults(t *testing.T) {
 
 func TestSplitDiffPairsChangedLines(t *testing.T) {
 	rows := diffRows("@@ -1,2 +1,2 @@\n-old\n+new\n context\n", true, 100, 0)
-	if len(rows) != 3 || !rows[0].hunk || !strings.Contains(rows[1].left, "old") || !strings.Contains(rows[1].right, "new") {
+	if len(rows) != 4 || !rows[0].hunk || !rows[1].hunkDetails || !strings.Contains(rows[2].left, "old") || !strings.Contains(rows[2].right, "new") {
 		t.Fatalf("split rows: %+v", rows)
 	}
 }

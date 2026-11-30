@@ -27,7 +27,7 @@ func TestRepositoryContextDistinguishesNamesAndIndentsChildren(t *testing.T) {
 	}
 	for _, i := range []int{1} {
 		prefix, _, _ := strings.Cut(ansi.Strip(entries[i].text), "[")
-		if ansi.StringWidth(prefix) != 8 {
+		if ansi.StringWidth(prefix) != 10 {
 			t.Fatalf("worktree %d is not indented beneath its repository: %q", i, entries[i].text)
 		}
 	}
@@ -43,7 +43,7 @@ func TestRepositoryContextDistinguishesNamesAndIndentsChildren(t *testing.T) {
 }
 
 func TestRepositoryContextMouseAndCollapsedSelection(t *testing.T) {
-	for _, column := range []int{2} {
+	for _, column := range []int{4} {
 		m := testModel()
 		p := m.geometry()[0]
 		next, _ := m.Update(tea.MouseClickMsg{X: p.x + column, Y: p.y, Button: tea.MouseLeft})
@@ -51,7 +51,7 @@ func TestRepositoryContextMouseAndCollapsedSelection(t *testing.T) {
 		if !m.collapsed["/repo"] {
 			t.Fatalf("clicking repository heading column %d did not collapse its group", column)
 		}
-		if len(m.navigationLines()) != 1 || !strings.Contains(ansi.Strip(m.worktreeLines(1)[0]), "▌ + "+repoIcon+" repo") || !strings.Contains(m.worktreeLines(1)[0], branchIcon+" main") {
+		if len(m.navigationLines()) != 1 || !strings.Contains(ansi.Strip(m.worktreeLines(1)[0]), "▌   + "+repoIcon+" repo") || !strings.Contains(m.worktreeLines(1)[0], branchIcon+" main") {
 			t.Fatal("collapsed group does not keep its name and location on one row")
 		}
 		if !strings.Contains(m.footer(), "z expand") {
@@ -64,7 +64,7 @@ func TestRepositoryContextMouseAndCollapsedSelection(t *testing.T) {
 	m.rebuildRows()
 	m.worktree = 1
 	visible := m.worktreeLines(1)
-	if !strings.Contains(ansi.Strip(visible[0]), "▌ + "+repoIcon+" other") || !strings.Contains(visible[0], branchIcon+" other") {
+	if !strings.Contains(ansi.Strip(visible[0]), "▌   + "+repoIcon+" other") || !strings.Contains(visible[0], branchIcon+" other") {
 		t.Fatal("scrolling to a collapsed group leaves its location offscreen")
 	}
 }

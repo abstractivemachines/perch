@@ -74,20 +74,19 @@ func (m model) repositoryHeading(repo monitor.Repository, index, linked, width i
 		marker = "+"
 	}
 	style := cyan
-	selection := " "
 	if active {
-		selection, style = selectionMark, selected
+		style = ""
 	}
-	prefix := selection + m.activityMarker(m.repositoryActivity(repo), active, style) + marker + " " + repoIcon + " "
+	prefix := marker + " " + repoIcon + " "
 	name := safe(repositoryName(repo))
-	available := max(0, width-ansi.StringWidth(prefix))
+	available := max(0, width-listGutterWidth-ansi.StringWidth(prefix))
 	detail := ""
 	if index >= 0 {
 		nameBudget := min(12, ansi.StringWidth(name))
 		budget := max(0, available-nameBudget-2)
 		compact := worktreeKind(repo, index) == "main" && ansi.StringWidth(m.worktreeDescription(repo, index, available, false)) > budget
 		if compact {
-			budget = max(budget, min(20, max(0, available-min(4, ansi.StringWidth(name))-2)))
+			budget = max(budget, min(20, max(0, available-min(2, ansi.StringWidth(name))-2)))
 		}
 		detail = m.worktreeDescription(repo, index, budget, compact)
 		if detail != "" {
@@ -121,8 +120,11 @@ func (m model) repositoryHeading(repo monitor.Repository, index, linked, width i
 		}
 		text += "  " + detail
 	}
-	text += count + reset
-	return ansi.Truncate(text, max(0, width), "…")
+	text += count
+	if !active {
+		text += reset
+	}
+	return m.listRow(text, m.repositoryActivity(repo), active, 0, width)
 }
 
 func compactRepositoryParent(path string, width int) string {

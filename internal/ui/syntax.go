@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -18,7 +19,10 @@ type codeLine struct {
 	start, end int // changed rune interval within a paired replacement
 	tokens     []chroma.Token
 }
-type preparedDiff struct{ lines []codeLine }
+type preparedDiff struct {
+	lines []codeLine
+	hunks []diffHunk
+}
 
 // Parse and lex once in the asynchronous diff command, never on each animation
 // frame or mouse move. Highlight the old/new hunk fragments independently.
@@ -40,12 +44,22 @@ func prepareDiff(text, name string) *preparedDiff {
 	}()
 	inside := false
 	old, new := 0, 0
+	hash := sha256.New()
+	finishHunk := func() {
+		if inside {
+			copy(p.hunks[len(p.hunks)-1].fingerprint[:], hash.Sum(nil))
+		}
+		hash.Reset()
+	}
 	for _, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		l := codeLine{text: safe(raw), start: -1, end: -1}
 		if strings.HasPrefix(raw, "diff --git ") {
+			finishHunk()
 			inside = false
 		}
 		if strings.HasPrefix(raw, "@@ ") {
+			finishHunk()
+			p.hunks = append(p.hunks, diffHunk{})
 			f := strings.Fields(raw)
 			if len(f) >= 3 {
 				old, new = rangeStart(f[1]), rangeStart(f[2])
@@ -64,8 +78,21 @@ func prepareDiff(text, name string) *preparedDiff {
 				new++
 			}
 		}
+		if inside && (l.sign == '+' || l.sign == '-' || strings.HasPrefix(raw, "\\ No newline")) {
+			// Ignore ranges and context: line shifts alone do not mean a hunk
+			// changed. Hash raw patch text before terminal escaping or lexing.
+			hash.Write([]byte(raw))
+			hash.Write([]byte{'\n'})
+			hunk := &p.hunks[len(p.hunks)-1]
+			if l.sign == '+' {
+				hunk.added++
+			} else if l.sign == '-' {
+				hunk.deleted++
+			}
+		}
 		p.lines = append(p.lines, l)
 	}
+	finishHunk()
 	for i := 0; i < len(p.lines); i++ {
 		if p.lines[i].sign != '-' && p.lines[i].sign != '+' {
 			continue
@@ -283,7 +310,31 @@ func (p *preparedDiff) rows(split bool, horizontal int, fold bool) []diffRow {
 			rows = append(rows, diffRow{unified: l.formatted(false, horizontal)})
 		}
 	}
-	return rows
+	hunkID := 0
+	background := ""
+	stacked := make([]diffRow, 0, len(rows)+len(p.hunks))
+	for _, row := range rows {
+		row.split = split
+		if row.hunk {
+			hunkID++
+			hunk := p.hunks[hunkID-1]
+			background = hunk.style().background
+			row.gutter = hunk.gutter()
+			row.compactGutter = hunk.compactGutter()
+		}
+		row.hunkID = hunkID
+		row.gutterBackground = background
+		stacked = append(stacked, row)
+		if row.hunk {
+			hunk := p.hunks[hunkID-1]
+			stacked = append(stacked, diffRow{
+				hunkDetails: true, hunkID: hunkID, split: split, gutterBackground: background,
+				gutter: hunk.details(" ", "", diffGutterWidth), compactGutter: hunk.details(" ", "", compactDiffGutterWidth),
+			})
+		}
+	}
+	sizeDiffGutters(stacked)
+	return stacked
 }
 func contextRow(l codeLine, split bool, horizontal int) diffRow {
 	if !split {

@@ -40,12 +40,19 @@ func TestCombinedRepositoryHeaderSelectsMainAndPreservesLinkedCollapse(t *testin
 	if m.current().Path != "/src/team/project" || m.changes()[0].Path != "main.txt" || m.collapsed["/src/team/project"] {
 		t.Fatal("header text did not select main independently of disclosure")
 	}
+	for _, column := range []int{0, 1, 2, 3} {
+		m = press(m, 'j')
+		click(column)
+		if m.current().Path != "/src/team/project" || m.collapsed["/src/team/project"] {
+			t.Fatalf("clicking selection/activity gutter column %d toggled disclosure", column)
+		}
+	}
 	m = press(m, 'j')
-	click(2)
+	click(4)
 	if !m.collapsed["/src/team/project"] || m.current().Path != "/worktrees/topic" || !strings.Contains(m.navigationLines()[0].text, "[linked] "+branchIcon+" topic") {
 		t.Fatal("collapse describes a different checkout than its diff")
 	}
-	click(2)
+	click(4)
 	if m.collapsed["/src/team/project"] || m.current().Path != "/worktrees/topic" || len(m.navigationLines()) != 2 {
 		t.Fatal("expand lost selected linked checkout")
 	}

@@ -27,7 +27,7 @@ func TestLinkedOnlyWithinSelectedListExplainsKinds(t *testing.T) {
 		t.Fatalf("linked worktree remains hidden: %+v", m.rows)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, s := range []string{"[linked] " + branchIcon + " task", "linked worktree", "/src/.worktrees/task", "linked 1/1"} {
+	for _, s := range []string{"[linked] " + branchIcon + " task", "→ linked ·", "/src/.worktrees/task", "linked 1/1"} {
 		if !strings.Contains(view, s) {
 			t.Fatalf("missing %q:\n%s", s, view)
 		}

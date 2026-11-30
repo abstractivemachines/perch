@@ -15,6 +15,12 @@ const green = "\x1b[32m"
 const red = "\x1b[31m"
 const cyan = "\x1b[36m"
 const selected = "\x1b[7m"
+const listSelected = "\x1b[1;48;5;251;38;5;233m"
+const bold = "\x1b[1m"
+
+const diffGutterAddedShade = "\x1b[48;5;236m"
+const diffGutterChangedShade = "\x1b[48;5;237m"
+const diffGutterRemovedShade = "\x1b[48;5;238m"
 
 func safe(s string) string {
 	var b strings.Builder
@@ -43,7 +49,15 @@ func fit(s string, width int) string {
 type diffRow struct {
 	left, right, unified string
 	hunk                 bool
+	hunkDetails          bool
 	fold                 bool
+	split                bool
+	hunkID               int
+	gutter               string
+	compactGutter        string
+	gutterBackground     string
+	gutterWidth          int
+	compactGutterWidth   int
 }
 
 func diffRows(text string, split bool, width, horizontal int) []diffRow {
@@ -62,10 +76,53 @@ func number(n int) string {
 	}
 	return fmt.Sprintf("%5d", n)
 }
+func (row diffRow) gutterSize(width int) int {
+	size := row.gutterWidth
+	if width < 120 {
+		size = row.compactGutterWidth
+	}
+	if size == 0 {
+		return diffGutterSize(width)
+	}
+	return size
+}
+
+// Hunk fields reset their foreground styles independently. Restore the shared
+// background after each reset, including the spaces used for centering.
+func shadeGutter(content, background string) string {
+	return background + strings.ReplaceAll(content, reset, reset+background) + reset
+}
+
 func renderDiffRow(row diffRow, width int) string {
+	gutterWidth := row.gutterSize(width)
+	leftWidth := max(0, (width-gutterWidth)/2)
+	background := row.gutterBackground
+	if background == "" {
+		background = diffGutterAddedShade
+	}
+	separator := muted + "│" + shadeGutter(strings.Repeat(" ", gutterWidth-2), background) + muted + "│" + reset
+	if (row.hunk || row.hunkDetails) && row.gutter != "" {
+		gutter := row.gutter
+		if width < 120 {
+			gutter = row.compactGutter
+		}
+		if width >= 2 {
+			content := ansi.Cut(gutter, 1, ansi.StringWidth(gutter)-1)
+			contentWidth := min(width, gutterWidth) - 2
+			content = ansi.Truncate(content, contentWidth, "…")
+			padding := strings.Repeat(" ", max(0, (contentWidth-ansi.StringWidth(content))/2))
+			gutter = muted + "│" + reset + shadeGutter(fit(padding+content, contentWidth), background) + muted + "│" + reset
+		}
+		if row.split {
+			return fit(fit(row.unified, leftWidth)+gutter, width)
+		}
+		return fit(gutter+" "+row.unified, width)
+	}
 	if row.unified != "" {
+		if row.split && row.fold {
+			return fit(fit(row.unified, leftWidth)+separator, width)
+		}
 		return fit(row.unified, width)
 	}
-	leftWidth := (width - 3) / 2
-	return fit(row.left, leftWidth) + muted + " │ " + reset + fit(row.right, width-leftWidth-3)
+	return fit(fit(row.left, leftWidth)+separator+fit(row.right, max(0, width-leftWidth-gutterWidth)), width)
 }

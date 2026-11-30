@@ -231,6 +231,13 @@ func (m model) hasRecentActivity() bool {
 			return true
 		}
 	}
+	for _, history := range m.hunkHistory {
+		for _, hunk := range history.hunks {
+			if !hunk.at.IsZero() && now.Sub(hunk.at) < activityWindow {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -282,13 +289,16 @@ func (m model) repositoryActivity(repo monitor.Repository) time.Time {
 }
 
 func (m model) activityLabel(path string) string {
-	at, ok := m.activity[path]
-	if !ok || m.activityGlyph(at) == " " {
+	return m.activityTimeLabel(m.activity[path])
+}
+
+func (m model) activityTimeLabel(at time.Time) string {
+	if m.activityGlyph(at) == " " {
 		return ""
 	}
 	seconds := max(0, int(m.activityNow().Sub(at).Seconds()))
 	if seconds < 60 {
-		return fmt.Sprintf("activity %ds ago", seconds)
+		return fmt.Sprintf("%ds ago", seconds)
 	}
-	return fmt.Sprintf("activity %dm ago", seconds/60)
+	return fmt.Sprintf("%dm ago", seconds/60)
 }

@@ -370,7 +370,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 			entry := entries[n]
 			if i == 0 {
-				if entry.group && (entry.contextOnly || e.X-r.x == 2) {
+				if entry.group && (entry.contextOnly || e.X-r.x == listGutterWidth) {
 					if m.current() == nil || m.rows[m.worktree].repo != m.rows[entry.index].repo {
 						m.worktree, m.file = entry.index, 0
 					}
@@ -386,12 +386,13 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 			return m.pickFile()
 		}
-		if !m.snapshot.Cached && !m.inventoryOnly() && m.diffError == "" && m.diff.Text != "" && (e.Y > r.y || r.h < 2) {
-			at := m.scroll + e.Y - r.y
-			if r.h >= 2 {
-				at--
-			}
+		if !m.snapshot.Cached && !m.inventoryOnly() && m.diffError == "" && m.diff.Text != "" {
 			rows := m.renderRows()
+			start, pinned := diffViewport(rows, m.scroll, r.h)
+			if e.Y-r.y < len(pinned) {
+				return nil
+			}
+			at := start + e.Y - r.y - len(pinned)
 			if at >= 0 && at < len(rows) && rows[at].fold {
 				m.unfold = true
 				m.clampDiffScroll()

@@ -147,6 +147,24 @@ type listLine struct {
 	contextOnly bool
 }
 
+const listGutterWidth = 4
+const listChildIndent = 4
+
+// Keep selection and activity in shared columns, independent of nesting. Only
+// the row's content is highlighted, so its grey background cannot obscure activity.
+func (m model) listRow(text string, at time.Time, active bool, indent, width int) string {
+	selection := " "
+	if active {
+		selection = cyan + selectionMark + reset
+	}
+	prefix := selection + " " + m.activityMarker(at, false, reset) + " " + strings.Repeat(" ", indent)
+	text = ansi.Truncate(text, max(0, width-listGutterWidth-indent), "…")
+	if active && text != "" {
+		text = listSelected + text + reset
+	}
+	return ansi.Truncate(prefix+text, max(0, width), "")
+}
+
 func (m model) visiblePageEntries(paneIndex, height int) int {
 	entries, index, top, manual := m.navigationLines(), m.worktree, m.navTop, m.navManual
 	if paneIndex == 1 {
@@ -189,19 +207,12 @@ func (m model) navigationLines() []listLine {
 		if collapsed || primary {
 			continue
 		}
-		prefix := "      "
-		if i == m.worktree {
-			prefix = "    " + selectionMark + " "
-		}
 		at := time.Time{}
 		if !repo.InventoryOnly {
 			at = m.activity[repo.Worktrees[r.tree].Path]
 		}
-		prefix = strings.TrimSuffix(prefix, " ") + m.activityMarker(at, i == m.worktree, reset)
-		text := prefix + worktreeIcon + " " + m.worktreeDescription(repo, r.tree, max(0, width-8), false)
-		if i == m.worktree {
-			text = selected + text + reset
-		}
+		text := worktreeIcon + " " + m.worktreeDescription(repo, r.tree, max(0, width-listGutterWidth-listChildIndent-2), false)
+		text = m.listRow(text, at, i == m.worktree, listChildIndent, width)
 		lines = append(lines, listLine{text: text, index: i})
 	}
 	return lines
@@ -258,15 +269,15 @@ func (m model) fileEntries(width int) []listLine {
 		next := filepath.Dir(c.Path)
 		if next != dir && next != "." {
 			at := directories[next]
-			lines = append(lines, listLine{text: muted + " " + m.activityMarker(at, false, muted) + folderIcon + " " + tail(safe(next)+"/", max(1, width-4)) + reset, index: i, group: true})
+			// Folder rows reserve the same index/worktree status columns as files.
+			lead := "    " + folderIcon + " "
+			text := muted + lead + tail(safe(next)+"/", max(0, width-listGutterWidth-ansi.StringWidth(lead))) + reset
+			lines = append(lines, listLine{text: m.listRow(text, at, false, 0, width), index: i, group: true})
 		}
 		dir = next
-		prefix := " "
-		if i == m.file {
-			prefix = selectionMark
-		}
+		nameIndent := ""
 		if next != "." {
-			prefix = "    " + prefix
+			nameIndent = "  "
 		}
 		name := safe(filepath.Base(c.Path))
 		if c.Original != "" {
@@ -287,24 +298,31 @@ func (m model) fileEntries(width int) []listLine {
 				counts = fmt.Sprintf(" +%d", m.diff.AddedLines)
 			}
 		}
-		marker := " "
+		at := time.Time{}
+		age := ""
 		if w := m.current(); w != nil && !m.inventoryOnly() {
-			marker = m.activityMarker(m.activity[filepath.Join(w.Path, c.Path)], i == m.file, reset)
+			at = m.activity[filepath.Join(w.Path, c.Path)]
+			age = m.activityLabel(filepath.Join(w.Path, c.Path))
 		}
 		icon := fileTypeIcon(c.Path)
 		fileGlyph := icon.glyph
 		if i != m.file {
 			fileGlyph = icon.color + fileGlyph + reset
 		}
-		lead := prefix + marker + fileStatusGlyphs(c) + " " + fileGlyph + " "
-		remaining := max(0, width-ansi.StringWidth(lead))
+		lead := fileStatusGlyphs(c) + " " + nameIndent + fileGlyph + " "
+		remaining := max(0, width-listGutterWidth-ansi.StringWidth(lead))
 		if remaining-ansi.StringWidth(counts) < min(12, ansi.StringWidth(name)) {
 			counts = ""
 		}
 		text := lead + tail(name, max(0, remaining-ansi.StringWidth(counts))) + counts
-		if i == m.file {
-			text = selected + text + reset
+		if age != "" && ansi.StringWidth(text+" · "+age) <= width-listGutterWidth {
+			if i == m.file {
+				text += " · " + age
+			} else {
+				text += muted + " · " + age + reset
+			}
 		}
+		text = m.listRow(text, at, i == m.file, 0, width)
 		lines = append(lines, listLine{text: text, index: i})
 	}
 	return lines
@@ -347,21 +365,41 @@ func (m model) diffLines(height int) []string {
 		return []string{muted + "No changes in this view. Press s to toggle staged." + reset}
 	}
 	rows := m.renderRows()
-	start := min(m.scroll, max(0, len(rows)-1))
+	start, pinned := diffViewport(rows, m.scroll, height)
 	var lines []string
-	if height >= 2 {
-		header := "n/p hunks · e context"
-		for i := 0; i <= start && i < len(rows); i++ {
-			if rows[i].hunk {
-				header = rows[i].unified
-			}
-		}
-		lines = append(lines, cyan+header+reset)
+	for _, row := range pinned {
+		lines = append(lines, renderDiffRow(row, m.diffWidth()))
 	}
 	for i := start; i < len(rows) && len(lines) < height; i++ {
 		lines = append(lines, renderDiffRow(rows[i], m.diffWidth()))
 	}
 	return lines
+}
+
+// Rendering, paging, and mouse hit testing share the pinned header and its
+// content offset. Short panes reserve at least one row for scrollable content.
+func diffViewport(rows []diffRow, scroll, height int) (int, []diffRow) {
+	start := max(0, min(scroll, max(0, len(rows)-1)))
+	if height < 2 {
+		return start, nil
+	}
+	header := -1
+	for i := 0; i <= start && i < len(rows); i++ {
+		if rows[i].hunk {
+			header = i
+		}
+	}
+	if header < 0 {
+		return start, []diffRow{{unified: cyan + "n/p hunks · e context" + reset}}
+	}
+	pinned := []diffRow{rows[header]}
+	if height >= 3 && header+1 < len(rows) && rows[header+1].hunkDetails {
+		pinned = append(pinned, rows[header+1])
+	}
+	for start >= header && start < header+len(pinned) {
+		start++
+	}
+	return start, pinned
 }
 
 func (m model) footer() string { return " " + controlText(m.footerControls(), " · ") }

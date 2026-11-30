@@ -62,7 +62,7 @@ func TestStackedNavigationShowsSeveralWorktreesAndPagesThroughThem(t *testing.T)
 	}
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m = next.(model)
-	if m.worktree != 4 || !strings.Contains(ansi.Strip(m.View().Content), "▌ "+worktreeIcon+" [linked] "+branchIcon+" branch-04") {
+	if m.worktree != 4 || !strings.Contains(ansi.Strip(m.View().Content), "▌       "+worktreeIcon+" [linked] "+branchIcon+" branch-04") {
 		t.Fatal("page navigation skipped or hid the next worktree")
 	}
 }

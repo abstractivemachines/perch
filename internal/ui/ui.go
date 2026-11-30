@@ -43,6 +43,7 @@ type diffMsg struct {
 	diff       monitor.Diff
 	err        error
 	prepared   *preparedDiff
+	key        diffKey
 }
 
 type model struct {
@@ -103,6 +104,8 @@ type model struct {
 	statsGeneration                                 int
 	cancelStats                                     context.CancelFunc
 	prepared                                        *preparedDiff
+	diffKey                                         diffKey
+	hunkHistory                                     map[diffKey]hunkHistory
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -261,11 +264,12 @@ func (m *model) loadDiff(resetPosition bool) tea.Cmd {
 		return nil
 	}
 	change, generation, path, staged := changes[m.file], m.generation, w.Path, m.staged
+	key := diffKey{worktree: path, path: change.Path, original: change.Original, kind: change.Kind, staged: staged}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancelDiff, m.diffBusy = cancel, true
 	return func() tea.Msg {
 		diff, err := monitor.FileDiff(ctx, path, change, staged)
-		return diffMsg{generation: generation, diff: diff, err: err, prepared: prepareDiff(diff.Text, change.Path)}
+		return diffMsg{generation: generation, diff: diff, err: err, prepared: prepareDiff(diff.Text, change.Path), key: key}
 	}
 }
 
@@ -399,10 +403,17 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.diffBusy = false
 		m.diff, m.diffError = msg.diff, ""
 		m.prepared = msg.prepared
+		m.diffKey = msg.key
 		if msg.err != nil {
 			m.diffError = msg.err.Error()
+		} else if !msg.diff.Truncated && !msg.diff.Binary && msg.prepared != nil {
+			m.observeHunks(msg.key, msg.prepared)
 		}
 		m.scroll = min(m.scroll, max(0, len(m.renderRows())-1))
+		if m.hasRecentActivity() && !m.ageRunning {
+			m.ageRunning = true
+			return m, ageTick()
+		}
 	case tea.KeyPressMsg:
 		if m.menu {
 			cmd := m.menuKey(msg)
@@ -644,7 +655,8 @@ func (m model) pageSize() int {
 	case 1:
 		return m.visiblePageEntries(1, navigation)
 	default:
-		return max(1, diff-1)
+		_, pinned := diffViewport(m.renderRows(), m.scroll, diff)
+		return max(1, diff-len(pinned))
 	}
 }
 
@@ -656,7 +668,10 @@ func (m model) renderRows() []diffRow {
 	if p == nil {
 		p = prepareDiff(m.diff.Text, "")
 	}
-	return p.rows(m.split && m.diffWidth() >= 78, m.horizontal, !m.unfold)
+	rows := p.rows(m.split && m.diffWidth() >= 78, m.horizontal, !m.unfold)
+	m.decorateHunks(rows, p)
+	sizeDiffGutters(rows)
+	return rows
 }
 
 func repoGroup(repo monitor.Repository) string {
@@ -758,7 +773,7 @@ func (m model) View() tea.View {
 			branch = "detached " + short(w.Head)
 		}
 		r := m.snapshot.Repositories[m.rows[m.worktree].repo]
-		detail = safe(repositoryName(r)) + " → " + worktreeKind(r, m.rows[m.worktree].tree) + " worktree · " + shortPath(w.Path) + " · " + safe(branch)
+		detail = safe(repositoryName(r)) + " → " + worktreeKind(r, m.rows[m.worktree].tree) + " · " + shortPath(w.Path) + " · " + safe(branch)
 		if w.Bare {
 			detail = safe(repositoryName(r)) + " → bare repository · " + shortPath(w.Path)
 		}
@@ -891,6 +906,9 @@ func (m model) infoLines() []string {
 			" " + statusGlyph("U") + " conflict    · Colored icon before name = file type",
 			" ▌ selected",
 			" Activity gutter: ● <10s   ◐ <1m   ○ <5m   blank = no recent observation",
+			" Diff hunks: → added on right · ← removed from left · ↔ replaced",
+			" Hunk dots/times track changed patch content since the previous view.",
+			" First view establishes a baseline; arrows are indicators, not actions.",
 			" Repository/directory markers include activity in their children.",
 			" Based on observed file events and Git changes during this session.",
 			" Startup inventory and old modification times do not count as activity.",

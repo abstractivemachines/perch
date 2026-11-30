@@ -44,7 +44,7 @@ func TestActivityGuttersRollUpLinkedTreesAndDirectoriesWithoutMovingRows(t *test
 	before := m.navigationLines()
 	m.recordActivity([]string{"/worktrees/topic/src/main.go"})
 	entries := m.navigationLines()
-	if []rune(ansi.Strip(entries[0].text))[1] != '●' || []rune(ansi.Strip(entries[1].text))[5] != '●' {
+	if []rune(ansi.Strip(entries[0].text))[2] != '●' || []rune(ansi.Strip(entries[1].text))[2] != '●' {
 		t.Fatal("linked activity missing from child/header gutter")
 	}
 	for i := range entries {
@@ -60,7 +60,7 @@ func TestActivityGuttersRollUpLinkedTreesAndDirectoriesWithoutMovingRows(t *test
 	}
 	m.collapsed = map[string]bool{repoKey(m.snapshot.Repositories[0]): true}
 	m.rebuildRows()
-	if lines := m.navigationLines(); len(lines) != 1 || []rune(ansi.Strip(lines[0].text))[1] != '●' {
+	if lines := m.navigationLines(); len(lines) != 1 || []rune(ansi.Strip(lines[0].text))[2] != '●' {
 		t.Fatal("collapsed header hid linked activity")
 	}
 	m.collapsed = nil
@@ -68,7 +68,7 @@ func TestActivityGuttersRollUpLinkedTreesAndDirectoriesWithoutMovingRows(t *test
 	m.worktree = 1
 	for width := 18; width <= 80; width++ {
 		files := m.fileEntries(width)
-		if len(files) != 2 || []rune(ansi.Strip(files[0].text))[1] != '●' || []rune(ansi.Strip(files[1].text))[5] != '●' {
+		if len(files) != 2 || []rune(ansi.Strip(files[0].text))[2] != '●' || []rune(ansi.Strip(files[1].text))[2] != '●' {
 			t.Fatal("file activity missing from file/directory gutter")
 		}
 		for _, line := range files {
@@ -76,13 +76,80 @@ func TestActivityGuttersRollUpLinkedTreesAndDirectoriesWithoutMovingRows(t *test
 				t.Fatal("activity overflowed file pane")
 			}
 		}
-		if strings.Count(files[1].text, reset) != 1 || !strings.HasPrefix(files[1].text, selected) {
+		if _, body, ok := strings.Cut(files[1].text, listSelected); !ok || strings.Count(body, reset) != 1 {
 			t.Fatal("marker color interrupted selection highlight")
 		}
 	}
 	m.focus = 1
-	if !strings.Contains(ansi.Strip(m.View().Content), "activity 0s ago") {
+	if !strings.Contains(ansi.Strip(m.View().Content), " · 0s ago") {
 		t.Fatal("selected file lacks activity age")
+	}
+}
+
+func TestSelectedActivityKeepsColorAndAlignedGutter(t *testing.T) {
+	m := activityModel()
+	m.snapshot.Repositories[0].Worktrees[1].Status.Changes = []monitor.Change{
+		{Path: "README.md", Index: ".", Worktree: "M"},
+		{Path: "src/main.go", Index: "A", Worktree: "M"},
+	}
+	m.recordActivity([]string{"/src/team/project/main.txt", "/worktrees/topic/README.md", "/worktrees/topic/src/main.go"})
+	start := m.clock
+	for _, tc := range []struct {
+		age   time.Duration
+		glyph string
+		color string
+		label string
+	}{{0, "●", cyan, "0s ago"}, {20 * time.Second, "◐", iconYellow, "20s ago"}, {2 * time.Minute, "○", muted, "2m ago"}, {5 * time.Minute, " ", "", ""}} {
+		m.clock = start.Add(tc.age)
+		check := func(text string, active bool) {
+			t.Helper()
+			plain := ansi.Strip(text)
+			if ansi.Cut(plain, 2, 3) != tc.glyph || ansi.Cut(plain, 1, 2) != " " || ansi.Cut(plain, 3, 4) != " " {
+				t.Fatalf("activity does not have a separate aligned cell: %q", plain)
+			}
+			if !active {
+				return
+			}
+			gutter, body, highlighted := strings.Cut(text, listSelected)
+			if !highlighted || !strings.HasPrefix(plain, selectionMark) || strings.Count(body, reset) != 1 {
+				t.Fatalf("selection lost its rail or uninterrupted highlight: %q", text)
+			}
+			if tc.glyph != " " && !strings.Contains(gutter, tc.color+tc.glyph+reset) {
+				t.Fatalf("selected activity color was removed or placed inside the selection highlight: %q", text)
+			}
+		}
+		for selection := range m.rows {
+			m.worktree = selection
+			for _, row := range m.navigationLines() {
+				check(row.text, row.index == selection)
+				if !row.group {
+					plain := ansi.Strip(row.text)
+					if strings.Contains(plain, "activity ") || tc.label != "" && !strings.HasSuffix(plain, " · "+tc.label) || tc.label == "" && strings.Contains(plain, " ago") {
+						t.Fatalf("wrong worktree timing label: %q", plain)
+					}
+				}
+			}
+		}
+		m.worktree = 1
+		for file := range m.changes() {
+			m.file = file
+			for width := 1; width <= 80; width++ {
+				for _, row := range m.fileEntries(width) {
+					if ansi.StringWidth(row.text) > width {
+						t.Fatalf("file row overflow at width %d: %q", width, row.text)
+					}
+					if width >= 18 {
+						check(row.text, !row.group && row.index == file)
+					}
+					if !row.group {
+						plain := ansi.Strip(row.text)
+						if strings.Contains(plain, "activity ") || width == 80 && tc.label != "" && !strings.HasSuffix(plain, " · "+tc.label) || (width == 18 || tc.label == "") && strings.Contains(plain, " ago") {
+							t.Fatalf("file timing did not fit or fade correctly at width %d: %q", width, plain)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

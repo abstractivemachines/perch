@@ -16,15 +16,15 @@ func TestSelectionMarkersAndStatusGlyphs(t *testing.T) {
 	m := testModel()
 	m.snapshot.Repositories[0].Worktrees[0].Status.Changes = []monitor.Change{{Path: "dir/new.txt", Index: "?", Worktree: "?", Kind: "untracked"}}
 	files := strings.Join(m.fileLines(10, 40), "\n")
-	if !strings.Contains(ansi.Strip(files), "▌ "+statusGlyph(".")+" "+statusGlyph("?")+" "+fileTypeIcon("new.txt").glyph+" new.txt") || strings.Contains(files, "??") || strings.Contains(files, "›") || strings.Contains(files, "▾") {
+	if !strings.Contains(ansi.Strip(files), "▌   "+statusGlyph(".")+" "+statusGlyph("?")+"   "+fileTypeIcon("new.txt").glyph+" new.txt") || strings.Contains(files, "??") || strings.Contains(files, "›") || strings.Contains(files, "▾") {
 		t.Fatalf("misleading file markers: %q", files)
 	}
 	navigation := strings.Join(m.worktreeLines(10), "\n")
-	if !strings.Contains(ansi.Strip(navigation), "▌ − "+repoIcon) || !strings.Contains(navigation, "[main]") || strings.Contains(navigation, "▾") || strings.Contains(navigation, "›") {
+	if !strings.Contains(ansi.Strip(navigation), "▌   − "+repoIcon) || !strings.Contains(navigation, "[main]") || strings.Contains(navigation, "▾") || strings.Contains(navigation, "›") {
 		t.Fatalf("selection confused with disclosure: %q", navigation)
 	}
 	m = press(m, 'z')
-	if !strings.Contains(ansi.Strip(strings.Join(m.worktreeLines(10), "\n")), "▌ + "+repoIcon) {
+	if !strings.Contains(ansi.Strip(strings.Join(m.worktreeLines(10), "\n")), "▌   + "+repoIcon) {
 		t.Fatal("collapsed selection has no non-colour indicator")
 	}
 	m = press(m, '/')
