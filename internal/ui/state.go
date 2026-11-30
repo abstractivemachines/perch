@@ -16,6 +16,7 @@ import (
 const maxUIStateBytes = 1 << 20
 
 type uiState struct {
+	HistoryHours      int      `json:"history_hours,omitempty"`
 	Version           int      `json:"version"`
 	Stacked           bool     `json:"stacked"`
 	Split             bool     `json:"split"`
@@ -94,6 +95,11 @@ func loadUIState(path string) (uiState, error) {
 }
 
 func validateNavigationState(state uiState) error {
+	switch state.HistoryHours {
+	case 0, 12, 24, 48:
+	default:
+		return fmt.Errorf("invalid activity history window")
+	}
 	switch state.Sort {
 	case "", "updated", "name", "path":
 	default:
@@ -142,7 +148,7 @@ func saveUIState(path string, state uiState) error {
 }
 
 func (m model) uiState() uiState {
-	return uiState{Version: 1, Stacked: m.stacked, Split: m.split, Scope: m.savedScope, Focus: m.focus, WorktreePercent: m.worktreePercent, FilePercent: m.filePercent, NavigationPercent: m.navigationPercent, Filter: m.filter, LinkedOnly: m.linkedOnly, Unfold: m.unfold, Sort: m.sortMode(), ExcludedWorktrees: preferenceIDs(m.excludedWorktrees), OwnedRepositories: preferenceIDs(m.ownedRepositories)}
+	return uiState{Version: 1, HistoryHours: m.historyWindow(), Stacked: m.stacked, Split: m.split, Scope: m.savedScope, Focus: m.focus, WorktreePercent: m.worktreePercent, FilePercent: m.filePercent, NavigationPercent: m.navigationPercent, Filter: m.filter, LinkedOnly: m.linkedOnly, Unfold: m.unfold, Sort: m.sortMode(), ExcludedWorktrees: preferenceIDs(m.excludedWorktrees), OwnedRepositories: preferenceIDs(m.ownedRepositories)}
 }
 
 func preferenceIDs(set map[string]bool) []string {
@@ -175,6 +181,7 @@ func (m *model) restoreUIState() {
 			m.worktreePercent, m.filePercent, m.navigationPercent = state.WorktreePercent, state.FilePercent, state.NavigationPercent
 			m.filter, m.linkedOnly, m.unfold = state.Filter, state.LinkedOnly, state.Unfold
 			m.sortBy = state.Sort
+			m.historyHours = state.HistoryHours
 			m.excludedWorktrees, m.ownedRepositories = preferenceSet(state.ExcludedWorktrees), preferenceSet(state.OwnedRepositories)
 			if state.Scope != "" {
 				m.scope, m.savedScope, m.scopeSelected = state.Scope, state.Scope, true

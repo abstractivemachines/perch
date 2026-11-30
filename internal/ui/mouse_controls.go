@@ -43,6 +43,9 @@ func (m model) footerControls() []uiControl {
 	if m.menu {
 		return []uiControl{{"↑ previous", "key:up"}, {"↓ next", "key:down"}, {"Enter choose", "key:enter"}, {"Esc close", "key:esc"}}
 	}
+	if m.history {
+		return []uiControl{{"←/h window", "key:left"}, {"→/l window", "key:right"}, {"↑/k previous", "key:up"}, {"↓/j next", "key:down"}, {"Enter current diff", "key:enter"}, {"Esc live", "key:esc"}, {"Menu", "menu"}}
+	}
 	if m.search {
 		return []uiControl{{"↑ previous", "key:up"}, {"↓ next", "key:down"}, {"Enter jump", "key:enter"}, {"Clear", "search:clear"}, {"Esc close", "key:esc"}}
 	}
@@ -78,7 +81,7 @@ func (m model) footerControls() []uiControl {
 	case 2:
 		parts = []uiControl{{"p prev hunk", "key:p"}, {"n next hunk", "key:n"}, {"e context", "key:e"}, {"v split", "key:v"}, {"f expand", "key:f"}}
 	}
-	return append(parts, uiControl{"/ search", "key:/"}, uiControl{"←/h pane", "key:left"}, uiControl{"→/l pane", "key:right"}, uiControl{"L layout", "key:L"}, uiControl{"? help", "key:?"})
+	return append(parts, uiControl{"H history", "key:H"}, uiControl{"/ search", "key:/"}, uiControl{"←/h pane", "key:left"}, uiControl{"→/l pane", "key:right"}, uiControl{"L layout", "key:L"}, uiControl{"? help", "key:?"})
 }
 
 func (m model) menuControls() []uiControl {
@@ -92,6 +95,7 @@ func (m model) menuControls() []uiControl {
 	}
 	parts := []uiControl{
 		{"Search repositories, worktrees, branches and files", "key:/"},
+		{"Activity history: last " + fmt.Sprint(m.historyWindow()) + " hours", "key:H"},
 		{"Focus worktrees", "pane:0"}, {"Focus files", "pane:1"}, {"Focus diff", "pane:2"},
 		{"Change sort: " + m.sortMode(), "key:S"},
 		{"Show all changes", "filter:"}, {"Show dirty worktrees", "filter:dirty"}, {"Show conflicts", "filter:conflicts"}, {"Show staged changes", "filter:staged"}, {"Show untracked files", "filter:untracked"},
@@ -185,6 +189,17 @@ func (m *model) activateAction(action string) tea.Cmd {
 		m.findResults()
 		return nil
 	}
+	if strings.HasPrefix(action, "history:") {
+		switch action {
+		case "history:12":
+			m.setHistoryWindow(12)
+		case "history:24":
+			m.setHistoryWindow(24)
+		case "history:48":
+			m.setHistoryWindow(48)
+		}
+		return nil
+	}
 	if m.menu {
 		switch action {
 		case "key:up", "key:down", "key:pgup", "key:pgdown", "key:enter", "key:esc":
@@ -193,7 +208,7 @@ func (m *model) activateAction(action string) tea.Cmd {
 	}
 	if m.menu {
 		m.menu = false
-		m.help, m.branches, m.config, m.ownership, m.search = false, false, false, false, false
+		m.help, m.branches, m.config, m.ownership, m.search, m.history = false, false, false, false, false, false
 	}
 	if strings.HasPrefix(action, "dashboard:") {
 		m.search = false
@@ -215,7 +230,9 @@ func (m *model) activateAction(action string) tea.Cmd {
 		m.scope = strings.TrimPrefix(action, "scope:")
 		m.savedScope, m.scopeSelected = m.scope, true
 		m.search = false
+		history := m.history
 		m.revealPane()
+		m.history, m.historyIndex = history, 0
 		m.worktree, m.file, m.infoScroll = 0, 0, 0
 		m.navManual, m.fileManual = false, false
 		m.rebuildRows()
@@ -246,7 +263,7 @@ func (m model) chromeAction(x, y int) string {
 	if y == 1 {
 		return controlAt(m.scopeControls(), "  ", x-1, m.width-1)
 	}
-	if y == 2 && !m.busy {
+	if y == 2 && !m.busy && !m.history {
 		return controlAt(m.filterControls(), " · ", x-1, m.width-1)
 	}
 	if y == m.height-1 {
@@ -257,6 +274,12 @@ func (m model) chromeAction(x, y int) string {
 		return controlAt(m.footerControls(), " · ", x-offset, m.width-offset)
 	}
 	if m.menu || m.search {
+		return ""
+	}
+	if m.history {
+		if y == 4 {
+			return controlAt(m.historyControls(), " · ", x-1, m.width-1)
+		}
 		return ""
 	}
 	if m.help || m.config || m.branches || m.ownership {

@@ -97,6 +97,8 @@ type model struct {
 	activity                                        map[string]time.Time
 	clock                                           time.Time
 	ageRunning                                      bool
+	ageDue                                          time.Time
+	ageGeneration                                   uint64
 	stats                                           map[string]monitor.FileStat
 	statsPath                                       string
 	statsStaged                                     bool
@@ -106,6 +108,13 @@ type model struct {
 	prepared                                        *preparedDiff
 	diffKey                                         diffKey
 	hunkHistory                                     map[diffKey]hunkHistory
+	history                                         bool
+	historyHours, historyIndex                      int
+	historyMessage, historyPath, historyError       string
+	historyRecords                                  map[string]activityRecord
+	historyWriter                                   *historyWriter
+	historyRevision, historySaved                   uint64
+	historySavePending, historySaving               bool
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -116,6 +125,7 @@ func Run(ctx context.Context, opts Options) error {
 	m.identity = &monitor.IdentityProvider{}
 	m.scope = "all"
 	m.restoreUIState()
+	m.restoreActivityHistory()
 	if cached, err := monitor.LoadInventory("", opts.Paths, opts.Roots); err == nil {
 		m.snapshot = cached
 		m.rebuildRows()
@@ -125,7 +135,13 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		m.watchError = err.Error()
 	}
-	_, err = tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	final, runErr := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	err = runErr
+	if last, ok := final.(model); ok {
+		if saveErr := last.flushHistory(); saveErr != nil {
+			return fmt.Errorf("saving activity history: %w", saveErr)
+		}
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -133,7 +149,11 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.scan(), m.tick(), m.waitFilesystem(), m.waitProgress())
+	var age tea.Cmd
+	if m.hasActivityAges() {
+		age = func() tea.Msg { return ageMsg(time.Now()) }
+	}
+	return tea.Batch(m.scan(), m.tick(), m.waitFilesystem(), m.waitProgress(), age)
 }
 func (m model) waitProgress() tea.Cmd {
 	if m.progressEvents == nil {
@@ -288,6 +308,21 @@ func (m *model) pickFile() tea.Cmd {
 func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(message)
 	updated := next.(model)
+	if updated.history {
+		rows := updated.historyRows()
+		if m.history {
+			before := m.historyRows()
+			if m.historyIndex < len(before) && updated.historyIndex == m.historyIndex && updated.historyWindow() == m.historyWindow() {
+				for i, row := range rows {
+					if row.record.key() == before[m.historyIndex].record.key() {
+						updated.historyIndex = i
+						break
+					}
+				}
+			}
+		}
+		updated.historyIndex = max(0, min(updated.historyIndex, len(rows)-1))
+	}
 	if updated.menu {
 		updated.menuIndex = max(0, min(updated.menuIndex, len(updated.menuControls())-1))
 	}
@@ -297,6 +332,8 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			updated.stateError = "Saving UI settings: " + err.Error()
 		}
 	}
+	cmd = tea.Batch(cmd, updated.scheduleAgeTick())
+	cmd = updated.scheduleHistorySave(cmd)
 	return updated, cmd
 }
 
@@ -307,14 +344,27 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.appendQuery(msg.String())
 		}
 		return m, nil
-	case ageMsg:
-		m.clock = time.Time(msg)
-		m.pruneActivity()
-		if !m.hasRecentActivity() {
-			m.ageRunning = false
+	case historySaveMsg:
+		return m.beginHistorySave()
+	case historySavedMsg:
+		m.historySaving = false
+		m.historySaved = msg.revision
+		m.historyError = ""
+		if msg.err != nil {
+			m.historyError = "Activity history: " + msg.err.Error()
+		}
+		return m, nil
+	case timedAgeMsg:
+		if msg.generation != m.ageGeneration {
 			return m, nil
 		}
-		return m, ageTick()
+		return m.update(ageMsg(msg.at))
+	case ageMsg:
+		m.ageRunning = false
+		m.ageDue = time.Time{}
+		m.clock = time.Time(msg)
+		m.pruneActivity()
+		return m, nil
 	case statsMsg:
 		if msg.generation == m.statsGeneration {
 			m.stats = msg.stats
@@ -360,10 +410,6 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.recordActivity(paths)
 		var age tea.Cmd
-		if m.hasRecentActivity() && !m.ageRunning {
-			m.ageRunning = true
-			age = ageTick()
-		}
 		request := msg.notice.Request
 		if request.Empty() {
 			request.Full = true
@@ -410,10 +456,6 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.observeHunks(msg.key, msg.prepared)
 		}
 		m.scroll = min(m.scroll, max(0, len(m.renderRows())-1))
-		if m.hasRecentActivity() && !m.ageRunning {
-			m.ageRunning = true
-			return m, ageTick()
-		}
 	case tea.KeyPressMsg:
 		if m.menu {
 			cmd := m.menuKey(msg)
@@ -422,6 +464,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.search {
 			cmd := m.searchKey(msg)
 			return m, cmd
+		}
+		if m.history {
+			return m.historyKey(msg.String())
 		}
 		key := msg.String()
 		if handled, cmd := m.polishKey(key); handled {
@@ -457,6 +502,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.pending = true
 				m.pendingRefresh = m.pendingRefresh.Merge(monitor.RefreshRequest{Full: true})
 			}
+		case "H":
+			m.history, m.historyMessage = true, ""
+			m.help, m.branches, m.config, m.ownership, m.full = false, false, false, false, false
+			m.clock = time.Now()
 		case "m":
 			m.menu, m.menuIndex = true, 0
 		case "?":
@@ -623,6 +672,7 @@ func (m *model) clampDiffScroll() {
 }
 
 func (m *model) revealPane() {
+	m.history = false
 	m.full, m.branches, m.config, m.help, m.ownership = false, false, false, false, false
 	m.clampDiffScroll()
 }
@@ -759,6 +809,9 @@ func (m model) View() tea.View {
 	if !m.busy {
 		progress = m.filterLine()
 	}
+	if m.history {
+		progress = muted + " History follows the repository list above · 12 / 24 / 48 hours" + reset
+	}
 	lines = append(lines, progress)
 	w := m.current()
 	detail := "No worktrees found"
@@ -781,9 +834,14 @@ func (m model) View() tea.View {
 			detail += " → " + safe(cs[m.file].Path)
 		}
 	}
+	if m.history {
+		detail = m.historyDetail()
+	}
 	lines = append(lines, " "+detail)
 	if m.menu {
 		lines = append(lines, m.menuLines()...)
+	} else if m.history {
+		lines = append(lines, m.historyLines()...)
 	} else if m.help || m.branches || m.config || m.ownership {
 		lines = append(lines, "", cyan+" "+m.infoTitle()+reset)
 		info := m.infoLines()
@@ -799,6 +857,9 @@ func (m model) View() tea.View {
 		footer = " Preview truncated at 512 KiB · " + footer
 	}
 	errors := append([]string{}, m.snapshot.Warnings...)
+	if m.historyError != "" {
+		errors = append([]string{m.historyError}, errors...)
+	}
 	if m.stateError != "" {
 		errors = append([]string{m.stateError}, errors...)
 	}
@@ -905,7 +966,10 @@ func (m model) infoLines() []string {
 			" " + statusGlyph("D") + " deleted     " + statusGlyph("R") + " renamed     " + statusGlyph("C") + " copied  " + statusGlyph("T") + " type changed",
 			" " + statusGlyph("U") + " conflict    · Colored icon before name = file type",
 			" ▌ selected",
-			" Activity gutter: ● <10s   ◐ <1m   ○ <5m   blank = no recent observation",
+			" Activity: ● cyan <10s · ◐ yellow <1m · ○ sienna 1–5m",
+			"           ○ maroon 5–60m · brown 1–2h · dark blue 2–12h",
+			"           Markers and dashboard ages disappear after 12 hours.",
+			" H                   Activity history · 12 / 24 / 48 hours (saved window)",
 			" Diff hunks: → added on right · ← removed from left · ↔ replaced",
 			" Hunk dots/times track changed patch content since the previous view.",
 			" First view establishes a baseline; arrows are indicators, not actions.",
@@ -1016,10 +1080,6 @@ func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) 
 	m.clock = time.Now()
 	m.pruneActivity()
 	var age tea.Cmd
-	if m.hasRecentActivity() && !m.ageRunning {
-		m.ageRunning = true
-		age = ageTick()
-	}
 	if m.search {
 		m.findResults()
 	}

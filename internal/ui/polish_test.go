@@ -198,7 +198,7 @@ func TestActivityClockDoesNotScanAndIgnoresUnrelatedWrites(t *testing.T) {
 	if m.busy || cmd == nil || !strings.Contains(m.activityLabel("/repo"), "8s ago") {
 		t.Fatal("activity clock triggered scan or lost age")
 	}
-	if _, ok := cmd().(ageMsg); !ok {
+	if _, ok := cmd().(timedAgeMsg); !ok {
 		t.Fatal("clock scheduled Git work")
 	}
 }

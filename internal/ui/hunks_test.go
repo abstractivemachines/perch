@@ -88,8 +88,8 @@ func TestHunkActivityOnlyMarksChangedContentAndSurvivesLineShifts(t *testing.T) 
 	if cmd == nil || m.busy || m.activityTimeLabel(first) != "1m ago" {
 		t.Fatal("hunk clock failed to age independently of filesystem activity")
 	}
-	if _, ok := cmd().(ageMsg); !ok {
-		t.Fatal("hunk clock scheduled work other than presentation aging")
+	if m.ageDelay() != time.Minute {
+		t.Fatal("older hunks should age once a minute")
 	}
 	next, cmd = m.Update(ageMsg(first.Add(activityWindow)))
 	if cmd != nil || next.(model).ageRunning || next.(model).activityTimeLabel(first) != "" {

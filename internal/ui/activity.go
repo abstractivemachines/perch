@@ -13,12 +13,101 @@ import (
 	"github.com/abstractivemachines/branchwatch/internal/monitor"
 )
 
-const activityWindow = 5 * time.Minute
+const activityWindow = 12 * time.Hour
+const activityAgeWindow = 12 * time.Hour
+const historyRetention = 48 * time.Hour
 const activityLimit = 4096
+const activitySienna = "\x1b[38;2;205;132;94m"
+const activityMaroon = "\x1b[38;2;173;86;104m"
+const activityBrown = "\x1b[38;2;160;124;82m"
+const activityDarkBlue = "\x1b[38;2;91;113;166m"
 
 type ageMsg time.Time
 
-func ageTick() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return ageMsg(t) }) }
+type timedAgeMsg struct {
+	at         time.Time
+	generation uint64
+}
+
+func (m *model) scheduleAgeTick() tea.Cmd {
+	if !m.hasActivityAges() {
+		if m.ageRunning {
+			m.ageGeneration++
+		}
+		m.ageRunning = false
+		m.ageDue = time.Time{}
+		return nil
+	}
+	delay := m.ageDelay()
+	due := m.activityNow().Add(delay)
+	if m.ageRunning && !m.ageDue.IsZero() && !due.Before(m.ageDue) {
+		return nil
+	}
+	m.ageRunning = true
+	m.ageDue = due
+	m.ageGeneration++
+	generation := m.ageGeneration
+	return tea.Tick(delay, func(at time.Time) tea.Msg { return timedAgeMsg{at, generation} })
+}
+
+// Old ages change by the minute. Only recent observations need a one-second
+// presentation clock; neither clock performs Git or filesystem inspection.
+func (m model) ageDelay() time.Duration {
+	delay := time.Minute
+	now := m.activityNow()
+	consider := func(at time.Time, window time.Duration) {
+		age := now.Sub(at)
+		if at.IsZero() || age < 0 || age >= window {
+			return
+		}
+		unit := time.Minute
+		if age < time.Minute {
+			unit = time.Second
+		}
+		delay = min(delay, unit-age%unit, window-age)
+	}
+	for _, at := range m.activity {
+		consider(at, activityAgeWindow)
+	}
+	for _, history := range m.hunkHistory {
+		for _, hunk := range history.hunks {
+			consider(hunk.at, activityAgeWindow)
+		}
+	}
+	if m.history {
+		for _, record := range m.historyRecords {
+			consider(record.At, m.historyDuration())
+		}
+	}
+	return max(time.Millisecond, delay)
+}
+
+func (m model) hasActivityAges() bool {
+	now := m.activityNow()
+	within := func(at time.Time, window time.Duration) bool {
+		return !at.IsZero() && !at.After(now) && now.Sub(at) < window
+	}
+	for _, at := range m.activity {
+		if within(at, activityAgeWindow) {
+			return true
+		}
+	}
+	for _, history := range m.hunkHistory {
+		for _, hunk := range history.hunks {
+			if within(hunk.at, activityAgeWindow) {
+				return true
+			}
+		}
+	}
+	if m.history {
+		for _, record := range m.historyRecords {
+			if within(record.At, m.historyDuration()) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (m model) activityNow() time.Time {
 	if !m.clock.IsZero() {
@@ -101,6 +190,7 @@ func (m *model) recordActivity(paths []string) {
 		}
 	}
 	m.mergeActivity(touched)
+	m.captureHistory(touched, m.snapshot, monitor.Snapshot{})
 }
 
 // A live baseline distinguishes newly observed Git changes from the initial
@@ -157,11 +247,29 @@ func (m *model) recordSnapshotActivity(next monitor.Snapshot) {
 				addActivityPath(touched, w.Path, filepath.Join(w.Path, name))
 			}
 		}
-		if existed && !oldRepo.InventoryOnly && len(oldTrees) > 0 {
+		if next.Complete && existed && !oldRepo.InventoryOnly && len(oldTrees) > 0 {
 			touched[repoKey(repo)] = true
+			for path := range oldTrees {
+				touched[path] = true
+			}
+		}
+	}
+	if next.Complete {
+		seen := map[string]bool{}
+		for _, repo := range next.Repositories {
+			seen[repoKey(repo)] = true
+		}
+		for _, repo := range previous.Repositories {
+			if !seen[repoKey(repo)] && !repo.InventoryOnly {
+				touched[repoKey(repo)] = true
+				for _, w := range repo.Worktrees {
+					touched[w.Path] = true
+				}
+			}
 		}
 	}
 	m.mergeActivity(touched)
+	m.captureHistory(touched, next, previous)
 }
 
 func (m *model) mergeActivity(paths map[string]bool) {
@@ -183,7 +291,7 @@ func (m *model) pruneActivity() {
 	now := m.activityNow()
 	var expired []string
 	for path, at := range m.activity {
-		if now.Sub(at) >= 24*time.Hour {
+		if now.Sub(at) >= historyRetention {
 			expired = append(expired, path)
 		}
 	}
@@ -242,7 +350,7 @@ func (m model) hasRecentActivity() bool {
 }
 
 func (m model) activityGlyph(at time.Time) string {
-	if at.IsZero() || m.snapshot.Cached {
+	if at.IsZero() || at.After(m.activityNow()) || m.snapshot.Cached {
 		return " "
 	}
 	age := m.activityNow().Sub(at)
@@ -264,10 +372,19 @@ func (m model) activityMarker(at time.Time, active bool, restore string) string 
 		return glyph
 	}
 	color := cyan
-	if glyph == "◐" {
+	age := m.activityNow().Sub(at)
+	switch {
+	case age < 10*time.Second:
+	case age < time.Minute:
 		color = iconYellow
-	} else if glyph == "○" {
-		color = muted
+	case age < 5*time.Minute:
+		color = activitySienna
+	case age < time.Hour:
+		color = activityMaroon
+	case age < 2*time.Hour:
+		color = activityBrown
+	default:
+		color = activityDarkBlue
 	}
 	return color + glyph + restore
 }
@@ -293,12 +410,25 @@ func (m model) activityLabel(path string) string {
 }
 
 func (m model) activityTimeLabel(at time.Time) string {
-	if m.activityGlyph(at) == " " {
+	if m.snapshot.Cached {
 		return ""
 	}
-	seconds := max(0, int(m.activityNow().Sub(at).Seconds()))
+	return elapsedAge(m.activityNow(), at, activityAgeWindow)
+}
+
+func elapsedAge(now, at time.Time, window time.Duration) string {
+	if at.IsZero() || at.After(now) || now.Sub(at) >= window {
+		return ""
+	}
+	seconds := max(0, int(now.Sub(at).Seconds()))
 	if seconds < 60 {
 		return fmt.Sprintf("%ds ago", seconds)
 	}
-	return fmt.Sprintf("%dm ago", seconds/60)
+	if seconds < 3600 {
+		return fmt.Sprintf("%dm ago", seconds/60)
+	}
+	if seconds/60%60 == 0 {
+		return fmt.Sprintf("%dh ago", seconds/3600)
+	}
+	return fmt.Sprintf("%dh %dm ago", seconds/3600, seconds/60%60)
 }

@@ -133,6 +133,7 @@ func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
 		next.hunks[i] = observedHunk{hunk.fingerprint, at}
 	}
 	m.hunkHistory[key] = next
+	m.historyRevision++
 	m.clock = now
 	// Keep only compact fingerprints, never old file contents, and bound both
 	// the number of remembered comparisons and the total number of hunks.
