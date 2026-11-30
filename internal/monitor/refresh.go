@@ -25,6 +25,13 @@ func (r RefreshRequest) Empty() bool {
 	return !r.Full && !r.Configuration && !r.Identity && !r.Rewatch && len(r.Repositories)+len(r.Worktrees)+len(r.Discovery) == 0
 }
 
+// discoveryOnly reports a request to search one directory for repositories
+// and rebuild watches, and nothing else: what an event in a watched discovery
+// folder asks for.
+func (r RefreshRequest) discoveryOnly() bool {
+	return len(r.Discovery) == 1 && r.Rewatch && !r.Full && !r.Configuration && !r.Identity && len(r.Repositories)+len(r.Worktrees)+len(r.Files) == 0
+}
+
 // Merge does not mutate either input: commands may own earlier snapshots/requests.
 func (r RefreshRequest) Merge(other RefreshRequest) RefreshRequest {
 	n := RefreshRequest{Full: r.Full || other.Full, Configuration: r.Configuration || other.Configuration, Identity: r.Identity || other.Identity, Rewatch: r.Rewatch || other.Rewatch}

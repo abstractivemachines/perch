@@ -107,6 +107,12 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 	var rules *watchRules
 	discoveryPaths := map[string]bool{}
 	changedPaths := map[string]bool{}
+	// Discovery-only requests (a new directory or Git marker in a watched
+	// discovery folder, or a known directory's removal, which names its
+	// parent) wait for the debounce and are dropped if their directory is gone
+	// by then: tools create and delete scratch and lock directories in a home
+	// directory all the time, and one that is already gone holds no repository.
+	pendingDiscovery := map[string]bool{}
 	modes := statTracker{}
 	request := RefreshRequest{}
 	emit := func(n Notice) { enqueueNotice(ctx, events, n, lastError) }
@@ -169,8 +175,10 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 			if len(changedPaths) < 512 {
 				changedPaths[event.Name] = true
 			}
-			if !request.Full {
-				request = request.Merge(rules.request(event))
+			if next := rules.request(event); next.discoveryOnly() {
+				pendingDiscovery[next.Discovery[0]] = true
+			} else if !request.Full {
+				request = request.Merge(next)
 			}
 			if path := rules.newDiscoveryDirectory(event); path != "" && len(discoveryPaths) < 16384 {
 				discoveryPaths[path] = true
@@ -190,6 +198,21 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 			emit(Notice{Error: lastError, HealthChanged: true, Refresh: true, Request: RefreshRequest{Full: true, Identity: true}})
 		case <-tick:
 			tick = nil
+			for root := range pendingDiscovery {
+				if _, err := os.Lstat(root); err != nil {
+					// Its watch coverage request is gone too, so the dead entry
+					// cannot fill the new-directory limit.
+					delete(discoveryPaths, root)
+				} else if !request.Full {
+					request = request.Merge(RefreshRequest{Discovery: []string{root}, Rewatch: true})
+				}
+			}
+			clear(pendingDiscovery)
+			if request.Empty() {
+				// Every event was a directory that came and went.
+				changedPaths = map[string]bool{}
+				continue
+			}
 			paths := make([]string, 0, len(changedPaths))
 			for path := range changedPaths {
 				paths = append(paths, path)
@@ -383,7 +406,7 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 						rules.excluded[path] = true
 						return filepath.SkipDir
 					}
-				} else if SkipDirectory(d.Name()) || d.Name() == ".git" || (discovery && skipDiscoveryDirectory(path)) {
+				} else if SkipDirectory(d.Name()) || d.Name() == ".git" || (discovery && (skipDiscoveryDirectory(path) || lockDirectory(path))) {
 					if d.Name() != ".git" {
 						rules.excluded[path] = true
 					}

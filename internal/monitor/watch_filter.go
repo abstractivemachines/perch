@@ -184,6 +184,9 @@ func (r *watchRules) relevant(event fsnotify.Event) bool {
 	if SkipDirectory(filepath.Base(name)) || skipDiscoveryDirectory(name) {
 		return false
 	}
+	if lockDirectory(name) {
+		return false
+	}
 	if event.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
 		return false
 	}
@@ -304,4 +307,14 @@ func (r *watchRules) newDiscoveryDirectory(event fsnotify.Event) string {
 		return name
 	}
 	return ""
+}
+
+// lockDirectory reports a lock directory, which never holds a repository.
+// Claude Code locks ~/.claude.json by creating ~/.claude.json.lock as a
+// directory (the mkdir-as-lock pattern of libraries such as proper-lockfile)
+// and removing it moments later, every 25 to 45 seconds. Its creation and
+// removal must not search for repositories, and a watch rebuild that happens
+// while it exists must not watch it, or its removal searches the whole parent.
+func lockDirectory(path string) bool {
+	return strings.HasSuffix(path, ".lock")
 }

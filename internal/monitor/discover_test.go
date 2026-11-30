@@ -77,6 +77,16 @@ func TestDiscoveryFindsHiddenCheckoutsAndSkipsToolCaches(t *testing.T) {
 			t.Fatalf("missing checkout %s", relative)
 		}
 	}
+	// Home-relative tool storage, such as Codex's temporary plugin clones.
+	t.Setenv("HOME", home)
+	for _, relative := range []string{".codex/tmp", ".codex/.tmp", ".codex/plugins/cache"} {
+		if !skipDiscoveryDirectory(filepath.Join(home, relative)) {
+			t.Fatalf("%s not skipped", relative)
+		}
+	}
+	if skipDiscoveryDirectory(filepath.Join(home, ".codex")) {
+		t.Fatal(".codex itself skipped")
+	}
 	paths, warnings = Discover(context.Background(), []string{filepath.Join(home, ".npm")})
 	if len(warnings) != 0 || len(paths) != 1 || paths[0] != filepath.Join(home, ".npm/cache-copy") {
 		t.Fatalf("explicit root should bypass default exclusion: %v %v", paths, warnings)

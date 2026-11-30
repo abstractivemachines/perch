@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -222,5 +223,54 @@ func TestSymlinkedConfigDirectoryDoesNotRepeatWatchRecovery(t *testing.T) {
 	}
 	if rules.relevant(fsnotify.Event{Name: filepath.Join(real, "unrelated.db"), Op: fsnotify.Write}) {
 		t.Fatal("config directory canonicalization included unrelated files")
+	}
+}
+
+func TestWatcherIgnoresLockAndShortLivedDirectoriesInDiscoveryRoots(t *testing.T) {
+	_, home, w := filteredWatcherFixture(t)
+	mkdir := func(path string) {
+		t.Helper()
+		if err := os.Mkdir(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Claude Code locks ~/.claude.json with this directory. One that exists
+	// while watches are registered must not be watched, or its removal asks
+	// to search all of home.
+	lock := filepath.Join(home, ".claude.json.lock")
+	mkdir(lock)
+	snapshot := ScanRoots(context.Background(), nil, []string{home}, 1)
+	w.Update(snapshot, []string{home})
+	waitRefresh(t, w.Events) // Initial registration reconciles once.
+	expectIdle(t, w.Events)
+	remove(lock)
+	expectIdle(t, w.Events)
+
+	// A lock held past the debounce is still a lock.
+	mkdir(lock)
+	time.Sleep(400 * time.Millisecond)
+	remove(lock)
+	expectIdle(t, w.Events)
+
+	// Any other directory that is gone before the debounce ends is ignored.
+	// It outlives its event (so the event is routed) but not the 150 ms
+	// debounce; removing it sooner would only test the routing filter.
+	scratch := filepath.Join(home, ".tool-tmp-1234")
+	mkdir(scratch)
+	time.Sleep(50 * time.Millisecond)
+	remove(scratch)
+	expectIdle(t, w.Events)
+
+	// A directory that stays may become a repository: search just it.
+	project := filepath.Join(home, "new-project")
+	mkdir(project)
+	if n := nextRefresh(t, w.Events); n.Request.Full || !n.Request.Rewatch || !slices.Equal(n.Request.Discovery, []string{canonicalPath(project)}) {
+		t.Fatalf("surviving directory was not a scoped discovery: %+v", n.Request)
 	}
 }

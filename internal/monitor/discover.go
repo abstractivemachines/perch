@@ -79,7 +79,7 @@ func skipDiscoveryDirectory(path string) bool {
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		for _, relative := range []string{".local/share", ".local/state", ".var", "Library", "AppData", "snap", "go/pkg", ".cargo/registry", ".cargo/git", ".codex/sessions", ".codex/archived_sessions", ".codex/shell_snapshots", ".codex/tmp", ".codex/plugins/cache"} {
+		for _, relative := range []string{".local/share", ".local/state", ".var", "Library", "AppData", "snap", "go/pkg", ".cargo/registry", ".cargo/git", ".codex/sessions", ".codex/archived_sessions", ".codex/shell_snapshots", ".codex/tmp", ".codex/.tmp", ".codex/plugins/cache"} {
 			if filepath.Clean(path) == filepath.Join(home, relative) {
 				return true
 			}
