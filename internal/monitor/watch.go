@@ -7,10 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
+
+// descriptorBudgetOverride replaces the watch descriptor budget when positive.
+// Tests use it; it is atomic because watcher goroutines read it.
+var descriptorBudgetOverride atomic.Int64
 
 type Notice struct {
 	Paths         []string // bounded relevant event paths, for presentation only
@@ -51,7 +56,12 @@ func (w *Watcher) UpdateResult(result RefreshResult, roots []string) {
 	// during the previous walk may predate their parent's native watch.
 	request.Rewatch = true
 	if result.Full {
-		request = RefreshRequest{Full: true}
+		// Reinspect every known repository (Configuration also rereads global
+		// config and inventory-only repositories) instead of repeating discovery
+		// of the whole home directory. A full follow-up made every startup scan
+		// twice, and repeated while a build kept adding directories. The walk
+		// reports repositories it finds outside the snapshot separately.
+		request = RefreshRequest{Configuration: true, Rewatch: true}
 	}
 	// Reconcile Git inventory after new watch coverage as well as source status.
 	if result.SaveInventory && !result.Full {
@@ -97,6 +107,7 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 	var rules *watchRules
 	discoveryPaths := map[string]bool{}
 	changedPaths := map[string]bool{}
+	modes := statTracker{}
 	request := RefreshRequest{}
 	emit := func(n Notice) { enqueueNotice(ctx, events, n, lastError) }
 	defer func() {
@@ -127,7 +138,13 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 				// One reconciliation after adding coverage catches writes between
 				// the snapshot and registration. Unchanged coverage stays idle.
 				reconcile := update.reconcile
-				if err != nil {
+				if added && len(next.unknown) > 0 {
+					reconcile = reconcile.Merge(RefreshRequest{Discovery: next.unknown})
+				}
+				// A new watch error may hide changes, so reconcile everything once.
+				// A limit that stays reached must not rescan the home directory for
+				// every directory added later.
+				if err != nil && changed {
 					reconcile = RefreshRequest{Full: true}
 				}
 				emit(Notice{Error: message, HealthChanged: changed, Refresh: added || (changed && err != nil), Request: reconcile})
@@ -140,12 +157,21 @@ func (w *Watcher) run(ctx context.Context, native *fsnotify.Watcher, events chan
 			if !rules.relevant(event) {
 				continue
 			}
+			if event.Op == fsnotify.Chmod {
+				if rules.metadataFile(event.Name) || !modes.changed(event.Name, rules.sourceFile(event.Name)) {
+					continue
+				}
+			} else if event.Op&(fsnotify.Write|fsnotify.Create) != 0 && rules.sourceFile(event.Name) {
+				modes.observe(event.Name)
+			}
+			// The changed-path list only labels the notice; its overflow must not
+			// widen the refresh. Merge collapses many files into their worktrees.
 			if len(changedPaths) < 512 {
 				changedPaths[event.Name] = true
-			} else if !changedPaths[event.Name] {
-				request = RefreshRequest{Full: true, Identity: true}
 			}
-			request = request.Merge(rules.request(event))
+			if !request.Full {
+				request = request.Merge(rules.request(event))
+			}
 			if path := rules.newDiscoveryDirectory(event); path != "" && len(discoveryPaths) < 16384 {
 				discoveryPaths[path] = true
 			}
@@ -187,6 +213,7 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 			if repo.CommonDir != "" {
 				root := canonicalPath(repo.CommonDir)
 				rules.metadata[root] = append(rules.metadata[root], repo.Path)
+				indexWorktrees(rules, root, repo.Worktrees)
 			}
 			for _, wt := range repo.Worktrees {
 				if !wt.Bare {
@@ -217,6 +244,11 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 	}
 	wanted := rules.directories
 	var firstError error
+	budget, spent := watchDescriptorBudget(), 0
+	if override := descriptorBudgetOverride.Load(); override > 0 {
+		budget = int(override)
+	}
+	exhausted := func() bool { return spent >= budget }
 	add := func(path string, role watchRole) {
 		absolute, err := filepath.Abs(path)
 		if err != nil {
@@ -231,6 +263,17 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 					firstError = fmt.Errorf("filesystem watch limit reached (16384 directories); some changes need a manual refresh or --interval")
 				}
 				return
+			}
+			if wanted[absolute] == 0 {
+				cost := watchDescriptorCost(absolute)
+				if spent+cost > budget {
+					spent = budget
+					if firstError == nil {
+						firstError = fmt.Errorf("filesystem watch limit reached (%d open files); some changes need a manual refresh or --interval", budget)
+					}
+					return
+				}
+				spent += cost
 			}
 			wanted[absolute] |= role
 			rules.knownDirs[absolute] = true
@@ -335,7 +378,8 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 							metadataRoots[path] = err == nil
 						}
 					}
-					if (d.Name() == "objects" || d.Name() == "lfs") && metadataRoots[filepath.Dir(path)] {
+					// Reflogs only accompany ref updates, which are watched directly.
+					if (d.Name() == "objects" || d.Name() == "lfs" || d.Name() == "logs") && metadataRoots[filepath.Dir(path)] {
 						rules.excluded[path] = true
 						return filepath.SkipDir
 					}
@@ -348,6 +392,9 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 			}
 			if len(wanted) >= 16384 {
 				return fmt.Errorf("filesystem watch limit reached (16384 directories); some changes need a manual refresh or --interval")
+			}
+			if exhausted() {
+				return filepath.SkipAll
 			}
 			role := watchSource
 			if gitDir {
@@ -366,12 +413,15 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 						}
 					}
 				}
-				if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-					return filepath.SkipDir
-				}
+				_, gitErr := os.Lstat(filepath.Join(path, ".git"))
 				_, headErr := os.Stat(filepath.Join(path, "HEAD"))
 				_, objectErr := os.Stat(filepath.Join(path, "objects"))
-				if headErr == nil && objectErr == nil {
+				if gitErr == nil || headErr == nil && objectErr == nil {
+					// A repository created between discovery and registration has no
+					// event to announce it; report it for one scoped discovery.
+					if path != root && !rules.active[path] && !rules.passive[path] {
+						rules.unknown = append(rules.unknown, path)
+					}
 					return filepath.SkipDir
 				}
 				relative, err := filepath.Rel(root, path)
@@ -549,6 +599,45 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 		}
 	}
 	return rules, added, firstError
+}
+
+// indexWorktrees maps each non-bare worktree's index file to the worktree, so a
+// staging write refreshes only that worktree. Linked worktrees record their
+// checkout in worktrees/<id>/gitdir; the read refuses special files.
+func indexWorktrees(rules *watchRules, root string, worktrees []Worktree) {
+	byPath := map[string]string{}
+	for _, wt := range worktrees {
+		if wt.Bare {
+			continue
+		}
+		if wt.Kind == "main" {
+			rules.indexes[filepath.Join(root, "index")] = indexScope{worktree: wt.Path, root: root}
+		} else {
+			byPath[canonicalPath(wt.Path)] = wt.Path
+		}
+	}
+	if len(byPath) == 0 {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "worktrees"))
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		admin := filepath.Join(root, "worktrees", entry.Name())
+		data, err := readCacheFile(filepath.Join(admin, "gitdir"), 4096)
+		if err != nil {
+			continue
+		}
+		gitdir := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(gitdir) {
+			gitdir = filepath.Join(admin, gitdir) // worktree.useRelativePaths
+		}
+		checkout := canonicalPath(filepath.Dir(gitdir))
+		if worktree, ok := byPath[checkout]; ok {
+			rules.indexes[filepath.Join(admin, "index")] = indexScope{worktree: worktree, root: root}
+		}
+	}
 }
 
 // A full queue preserves invalidation through reconciliation, and reports the

@@ -21,6 +21,7 @@ func TestUISettingsPersistAcrossRestarts(t *testing.T) {
 	if m.cancelDiff != nil {
 		m.cancelDiff()
 	}
+	m = finishUIStateSaves(t, m)
 	restarted := testModel()
 	restarted.restoreUIState()
 	if !restarted.stacked || restarted.split || restarted.focus != 1 || restarted.scope != "owned" || !restarted.scopeSelected {
@@ -57,8 +58,12 @@ func TestUISettingsInvalidDataFallsBackAndReportsSaveFailures(t *testing.T) {
 	}
 	m := testModel()
 	m.statePath = filepath.Join(path, "cannot-write-below-a-file")
-	next, _ := m.Update(tea.KeyPressMsg{Code: 'L'})
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'L'})
 	m = next.(model)
+	if !m.stateSaving || cmd == nil {
+		t.Fatal("changed setting did not start a save")
+	}
+	m.uiStateSaved(mergeAndSaveUIState(m.statePath, m.stateSavingBase, m.uiState()))
 	if !m.stacked || !strings.Contains(m.View().Content, "Saving UI settings:") {
 		t.Fatal("save failure must preserve working layout and remain visible")
 	}

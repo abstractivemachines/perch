@@ -40,7 +40,9 @@ func FileDiff(ctx context.Context, path string, change Change, staged bool) (Dif
 	if change.Original != "" {
 		args = append(args, change.Original)
 	}
-	data, err := git(ctx, path, args...)
+	// Keep one byte past the preview so trimDiff marks it truncated; a diff
+	// larger than the buffered output limit is previewed instead of failing.
+	data, _, err := gitPreview(ctx, path, previewLimit+1, args...)
 	if err != nil {
 		return Diff{}, err
 	}
@@ -52,7 +54,11 @@ func trimDiff(data []byte) Diff {
 	if truncated {
 		data = data[:previewLimit]
 	}
-	return Diff{Text: string(data), Truncated: truncated}
+	// Patch content lines start with a space, + or -, so this notice is Git's.
+	// Detecting it once here keeps the file list from scanning every cached
+	// preview on each frame.
+	binary := bytes.HasPrefix(data, []byte("Binary files ")) || bytes.Contains(data, []byte("\nBinary files "))
+	return Diff{Text: string(data), Truncated: truncated, Binary: binary}
 }
 
 func untrackedDiff(root, name string) (Diff, error) {

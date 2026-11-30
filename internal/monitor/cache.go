@@ -18,9 +18,24 @@ type inventoryCache struct {
 	Snapshot  Snapshot  `json:"snapshot"`
 }
 
+// cacheRoot uses ${XDG_CACHE_HOME:-$HOME/.cache} on every platform, matching
+// the UI state and activity directories. os.UserCacheDir ignores XDG_CACHE_HOME
+// on macOS, which left caches outside the documented location and let tests
+// write into the developer's real ~/Library/Caches.
+func cacheRoot() (string, error) {
+	if base := os.Getenv("XDG_CACHE_HOME"); filepath.IsAbs(base) {
+		return base, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cache"), nil
+}
+
 func cacheFile(directory string, paths, roots []string) (string, string, error) {
 	if directory == "" {
-		base, err := os.UserCacheDir()
+		base, err := cacheRoot()
 		if err != nil {
 			return "", "", err
 		}
@@ -93,10 +108,10 @@ func LoadInventory(directory string, paths, roots []string) (Snapshot, error) {
 	return cached.Snapshot, nil
 }
 
+// SaveInventory also saves partial scans. One unreadable directory under home
+// or one prunable worktree would otherwise disable the cache permanently; the
+// cache is only a startup hint that a live scan always verifies.
 func SaveInventory(directory string, paths, roots []string, snapshot Snapshot) error {
-	if !snapshot.Complete {
-		return nil
-	}
 	file, key, err := cacheFile(directory, paths, roots)
 	if err != nil {
 		return err

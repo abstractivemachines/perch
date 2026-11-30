@@ -48,6 +48,7 @@ func TestLinkedToggleKeepsOtherFiltersAndPersistsThem(t *testing.T) {
 							t.Fatal("linked-only includes a main worktree")
 						}
 					}
+					m = finishUIStateSaves(t, m)
 					saved, err := loadUIState(m.statePath)
 					if err != nil || saved.Scope != scope || saved.Filter != filter || saved.LinkedOnly != linked {
 						t.Fatalf("saved filters=%+v, err=%v", saved, err)

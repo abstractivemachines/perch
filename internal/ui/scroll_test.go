@@ -109,9 +109,9 @@ func TestVirtualDiffWindowMatchesCompleteStream(t *testing.T) {
 						t.Fatalf("viewport length: split=%v unfold=%v height=%d scroll=%d", split, unfold, height, scroll)
 					}
 					for i := range actual {
+						// Gutter widths included: the window must size the gutter
+						// like the complete stream so columns stay put while scrolling.
 						a, b := actual[i], expected[i]
-						a.gutterWidth, a.compactGutterWidth = 0, 0
-						b.gutterWidth, b.compactGutterWidth = 0, 0
 						if a != b {
 							t.Fatalf("virtual viewport differs at scroll=%d row=%d height=%d", scroll, i, height)
 						}

@@ -47,9 +47,11 @@ func AssessOwnership(ctx context.Context, repo Repository, identity Identity) Ow
 	// "Yours" includes a local ownership inference when there is no configured
 	// remote. Check Git's actual remote names (including URL-less definitions)
 	// and filesystem ownership; a copied path or a missing config is not proof.
+	// Only remote.<name>.<key> defines a remote. A two-part key such as a global
+	// remote.pushDefault applies to every repository and defines none.
 	hasRemoteDefinition := false
 	for _, entry := range repo.Config {
-		if strings.HasPrefix(entry.Key, "remote.") {
+		if strings.HasPrefix(entry.Key, "remote.") && strings.Count(entry.Key, ".") >= 2 {
 			hasRemoteDefinition = true
 			break
 		}

@@ -56,3 +56,16 @@ func TestExplicitRootOverridesAutomaticSelection(t *testing.T) {
 		t.Fatal("explicit root included a repository outside its boundary")
 	}
 }
+
+func TestInterruptedStatusExitsPartial(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out, errors bytes.Buffer
+	if code := run(ctx, []string{"status", "--offline", "--repo", repo}, &out, &errors); code != 1 {
+		t.Fatalf("interrupted status exited %d", code)
+	}
+}

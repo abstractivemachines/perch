@@ -19,9 +19,10 @@ func testModel() model {
 	return model{
 		ctx: context.Background(), opts: Options{Interval: time.Second},
 		width: 160, height: 30, split: true,
-		snapshot: monitor.Snapshot{Complete: true, ObservedAt: time.Now(), Repositories: []monitor.Repository{repo}},
-		rows:     []worktreeRow{{0, 0}},
-		diff:     monitor.Diff{Text: "--- a/file\n+++ b/file\n@@ -1,2 +1,2 @@\n-old\n+new\n context\n"},
+		snapshot:   monitor.Snapshot{Complete: true, ObservedAt: time.Now(), Repositories: []monitor.Repository{repo}},
+		rows:       []worktreeRow{{0, 0}},
+		changeMemo: &changesMemo{},
+		diff:       monitor.Diff{Text: "--- a/file\n+++ b/file\n@@ -1,2 +1,2 @@\n-old\n+new\n context\n"},
 	}
 }
 

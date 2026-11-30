@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -113,7 +114,24 @@ func (m model) activityNow() time.Time {
 	if !m.clock.IsZero() {
 		return m.clock
 	}
-	return time.Now()
+	return wallNow()
+}
+
+// wallNow reads the wall clock without Go's monotonic reading. Ages subtract
+// observation times from this clock, and a monotonic reading stops while the
+// computer sleeps: an edit before an overnight sleep looked minutes old.
+func wallNow() time.Time { return time.Now().Round(0) }
+
+// advanceClock moves the presentation clock forward and returns it. A tick
+// delivered after newer activity must not make that activity look like a future
+// observation, which hid it and closed its preview. A step back of more than a
+// minute is the wall clock itself being corrected, which the clock follows
+// rather than freezing every age until real time catches up.
+func (m *model) advanceClock(at time.Time) time.Time {
+	if at = at.Round(0); at.After(m.clock) || m.clock.Sub(at) > time.Minute {
+		m.clock = at
+	}
+	return m.clock
 }
 
 func activityWithin(root, path string) bool {
@@ -141,14 +159,73 @@ func (m *model) recordActivity(paths []string) {
 	if m.paused || m.snapshot.Cached || len(paths) == 0 {
 		return
 	}
-	type scope struct{ path, real string }
-	var scopes []scope
-	var metadata []string
-	for _, repo := range m.snapshot.Repositories {
+	scopes := m.activityScopes
+	if !scopes.describes(m.snapshot) {
+		scopes = resolveActivityScopes(m.snapshot)
+		m.activityScopes = scopes
+	}
+	touched := map[string]bool{}
+	for _, path := range paths {
+		isMetadata := false
+		for _, root := range scopes.metadata {
+			isMetadata = isMetadata || activityWithin(root, path)
+		}
+		if isMetadata {
+			continue
+		}
+		// Scopes are ordered deepest first: a path in a linked worktree nested
+		// inside the main checkout belongs to the linked worktree alone.
+		for _, w := range scopes.trees {
+			rel, err := filepath.Rel(w.path, path)
+			if err != nil || !filepath.IsLocal(rel) {
+				rel, err = filepath.Rel(w.real, path)
+			}
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			gitPath := "/" + filepath.ToSlash(rel) + "/"
+			if !strings.Contains(gitPath, "/.git/") {
+				addActivityPath(touched, w.path, filepath.Join(w.path, rel))
+			}
+			break
+		}
+	}
+	m.mergeActivity(touched)
+	m.captureHistory(touched, m.snapshot, monitor.Snapshot{})
+}
+
+// activityScopes holds a snapshot's worktree and metadata paths with symlinks
+// resolved, so mapping event paths needs no filesystem calls in Update.
+type activityScopes struct {
+	signature uint64 // the snapshot fields the scopes were resolved from
+	metadata  []string
+	trees     []activityScope // deepest first
+}
+
+type activityScope struct{ path, real string }
+
+func activityScopeSignature(snapshot monitor.Snapshot) uint64 {
+	h := fnv.New64a()
+	for _, repo := range snapshot.Repositories {
+		fmt.Fprintf(h, "%q %t\n", repo.CommonDir, repo.InventoryOnly)
+		for _, w := range repo.Worktrees {
+			fmt.Fprintf(h, "%q %t %t\n", w.Path, w.Bare, w.Missing)
+		}
+	}
+	return h.Sum64()
+}
+
+func (s *activityScopes) describes(snapshot monitor.Snapshot) bool {
+	return s != nil && s.signature == activityScopeSignature(snapshot)
+}
+
+func resolveActivityScopes(snapshot monitor.Snapshot) *activityScopes {
+	scopes := &activityScopes{signature: activityScopeSignature(snapshot)}
+	for _, repo := range snapshot.Repositories {
 		if repo.CommonDir != "" {
-			metadata = append(metadata, repo.CommonDir)
+			scopes.metadata = append(scopes.metadata, repo.CommonDir)
 			if real, err := filepath.EvalSymlinks(repo.CommonDir); err == nil {
-				metadata = append(metadata, real)
+				scopes.metadata = append(scopes.metadata, real)
 			}
 		}
 		if repo.InventoryOnly {
@@ -162,42 +239,29 @@ func (m *model) recordActivity(paths []string) {
 			if err != nil {
 				real = w.Path
 			}
-			scopes = append(scopes, scope{w.Path, real})
+			scopes.trees = append(scopes.trees, activityScope{w.Path, real})
 		}
 	}
-	touched := map[string]bool{}
-	for _, path := range paths {
-		isMetadata := false
-		for _, root := range metadata {
-			isMetadata = isMetadata || activityWithin(root, path)
-		}
-		if isMetadata {
-			continue
-		}
-		for _, w := range scopes {
-			rel, err := filepath.Rel(w.path, path)
-			if err != nil || !filepath.IsLocal(rel) {
-				rel, err = filepath.Rel(w.real, path)
-			}
-			if err != nil || !filepath.IsLocal(rel) {
-				continue
-			}
-			gitPath := "/" + filepath.ToSlash(rel) + "/"
-			if strings.Contains(gitPath, "/.git/") {
-				continue
-			}
-			addActivityPath(touched, w.path, filepath.Join(w.path, rel))
-		}
+	// Matching tries both the registered and the resolved path, so order by the
+	// deeper of the two: a nested worktree registered through a shallower
+	// symlink must still win over its parent.
+	depth := func(s activityScope) int {
+		return max(strings.Count(filepath.Clean(s.path), string(filepath.Separator)), strings.Count(filepath.Clean(s.real), string(filepath.Separator)))
 	}
-	m.mergeActivity(touched)
-	m.captureHistory(touched, m.snapshot, monitor.Snapshot{})
+	slices.SortStableFunc(scopes.trees, func(a, b activityScope) int { return depth(b) - depth(a) })
+	return scopes
 }
 
 // A live baseline distinguishes newly observed Git changes from the initial
 // inventory. Raw .git writes (locks, bookkeeping) never light every checkout.
-func (m *model) recordSnapshotActivity(next monitor.Snapshot) {
+func (m *model) recordSnapshotActivity(next monitor.Snapshot) { m.recordObservedSnapshot(next, false) }
+
+// recordObservedSnapshot also records a refresh requested with r during a
+// pause: its snapshot becomes the baseline, so changes it saw would otherwise
+// never be recorded.
+func (m *model) recordObservedSnapshot(next monitor.Snapshot, requested bool) {
 	previous := m.snapshot
-	if m.paused || previous.Cached || next.Cached || previous.SchemaVersion == 0 {
+	if (m.paused && !requested) || previous.Cached || next.Cached || previous.SchemaVersion == 0 {
 		return
 	}
 	oldRepos := map[string]monitor.Repository{}
@@ -276,7 +340,7 @@ func (m *model) mergeActivity(paths map[string]bool) {
 	if len(paths) == 0 {
 		return
 	}
-	m.clock = time.Now()
+	m.advanceClock(wallNow())
 	m.activity = maps.Clone(m.activity)
 	if m.activity == nil {
 		m.activity = map[string]time.Time{}

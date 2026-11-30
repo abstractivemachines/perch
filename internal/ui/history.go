@@ -39,6 +39,13 @@ func (m model) historyWindow() int {
 }
 func (m model) historyDuration() time.Duration { return time.Duration(m.historyWindow()) * time.Hour }
 
+// historyCaptureLimit bounds the file records one observation adds. A status
+// flood (a formatter run, an unignored build tree) would otherwise stall the
+// UI and, sharing the newest timestamp, evict all older history from the
+// record limit. The worktree row reports how many more changed paths were not
+// recorded.
+const historyCaptureLimit = 512
+
 // Keep one latest observation per path. Repeated saves coalesce, and clean or
 // removed paths stay discoverable without retaining their file contents.
 func (m *model) captureHistory(touched map[string]bool, next, previous monitor.Snapshot) {
@@ -47,7 +54,6 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 	}
 	// Ancestor activity is for list badges, not additional file observations.
 	ancestors := map[string]bool{}
-	knownFiles := map[string]bool{}
 	for path := range touched {
 		for parent := filepath.Dir(path); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
 			if !touched[parent] {
@@ -56,9 +62,51 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 			ancestors[parent] = true
 		}
 	}
+	// Each touched path belongs to its deepest containing worktree, so a linked
+	// worktree nested in the main checkout records its files once, and the cost
+	// grows with path depth rather than worktrees × touched paths.
+	owner := func(snapshot monitor.Snapshot) func(string) string {
+		trees := map[string]bool{}
+		for _, repo := range snapshot.Repositories {
+			if repo.InventoryOnly {
+				continue
+			}
+			for _, w := range repo.Worktrees {
+				if !w.Bare {
+					trees[filepath.Clean(w.Path)] = true
+				}
+			}
+		}
+		return func(path string) string {
+			for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+				if trees[dir] {
+					return dir
+				}
+				if dir == filepath.Dir(dir) {
+					return ""
+				}
+			}
+		}
+	}
+	filesByTree := map[string]map[string]bool{}
+	for _, snapshot := range []monitor.Snapshot{next, previous} {
+		ownerOf := owner(snapshot)
+		for path := range touched {
+			if tree := ownerOf(path); tree != "" {
+				if filesByTree[tree] == nil {
+					filesByTree[tree] = map[string]bool{}
+				}
+				filesByTree[tree][path] = true
+			}
+		}
+	}
+	knownFiles := map[string]bool{}
 	for _, snapshot := range []monitor.Snapshot{next, previous} {
 		for _, repo := range snapshot.Repositories {
 			for _, tree := range repo.Worktrees {
+				if _, ok := filesByTree[filepath.Clean(tree.Path)]; !ok {
+					continue
+				}
 				for _, change := range changesOf(tree) {
 					knownFiles[filepath.Join(tree.Path, change.Path)] = true
 				}
@@ -66,6 +114,8 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 		}
 	}
 	records := map[string]activityRecord{}
+	summarized := map[string]bool{}
+	budget := historyCaptureLimit
 	capture := func(snapshot monitor.Snapshot, removed bool) {
 		for _, repo := range snapshot.Repositories {
 			if repo.InventoryOnly {
@@ -107,7 +157,16 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 				if touched[w.Path] {
 					put(tree)
 				}
-				for path := range touched {
+				paths := slices.Sorted(maps.Keys(filesByTree[filepath.Clean(w.Path)]))
+				if len(paths) == 0 {
+					continue
+				}
+				changes := map[string]monitor.Change{}
+				for _, c := range changesOf(w) {
+					changes[c.Path] = c
+				}
+				skipped := 0
+				for _, path := range paths {
 					rel, err := filepath.Rel(w.Path, path)
 					if err != nil || !filepath.IsLocal(rel) || rel == "." || strings.Contains("/"+filepath.ToSlash(rel)+"/", "/.git/") {
 						continue
@@ -115,23 +174,31 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 					if ancestors[path] && !knownFiles[path] {
 						continue
 					}
+					record := tree
+					record.File, record.Action = rel, "edited"
+					if _, exists := records[record.key()]; exists {
+						continue
+					}
+					if budget == 0 {
+						// Count only paths Git reports as changed: checking the rest
+						// (directories, vanished files) would cost the Lstat the
+						// limit exists to avoid.
+						if !removed && knownFiles[path] {
+							skipped++
+						}
+						continue
+					}
 					info, statErr := os.Lstat(path)
 					if statErr == nil && info.IsDir() {
 						continue
 					}
-					record := tree
-					record.File, record.Action = rel, "edited"
 					if os.IsNotExist(statErr) && !knownFiles[path] {
 						if _, known := m.historyRecords[record.key()]; !known {
 							continue
 						}
 					}
-					matched := false
-					for _, c := range changesOf(w) {
-						if c.Path != rel {
-							continue
-						}
-						matched = true
+					c, matched := changes[rel]
+					if matched {
 						switch {
 						case strings.Contains(c.Index+c.Worktree, "D"):
 							record.Action = "deleted"
@@ -150,7 +217,17 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 					if old, ok := m.historyRecords[record.key()]; ok && record.Action == "edited" && !matched && previous.SchemaVersion != 0 {
 						record.Action = old.Action
 					}
-					put(record)
+					records[record.key()] = record
+					budget--
+				}
+				// Only the newer snapshot's pass counts skipped paths; the previous
+				// snapshot sees the same paths again. The worktree keeps its own
+				// action (updated, created, missing), with the count appended.
+				if skipped > 0 && !summarized[tree.key()] {
+					summarized[tree.key()] = true
+					summary := tree
+					summary.Action = fmt.Sprintf("%s · %d more changed paths not recorded", tree.Action, skipped)
+					records[summary.key()] = summary
 				}
 			}
 		}
@@ -521,7 +598,7 @@ func (m *model) setHistoryWindow(hours int) {
 		return
 	}
 	m.historyHours, m.historyIndex, m.historyMessage = hours, 0, ""
-	m.clock = time.Now()
+	m.advanceClock(wallNow())
 }
 func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
 	if handled, cmd := m.historyPreviewKey(key); handled {
@@ -572,8 +649,12 @@ func (m model) historyKey(key string) (tea.Model, tea.Cmd) {
 	case "z":
 		m.toggleHistoryDirectory()
 	case "o":
+		// The same cycle as the dashboard: explicitly selected Other
+		// repositories are monitored and have history of their own.
 		switch m.scope {
 		case "owned":
+			m.scope = "other"
+		case "other":
 			m.scope = "uncertain"
 		case "uncertain":
 			m.scope = "excluded"

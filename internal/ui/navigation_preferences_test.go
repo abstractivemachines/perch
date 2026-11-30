@@ -108,6 +108,7 @@ func TestWorktreeExclusionAndSortSurviveRestart(t *testing.T) {
 		t.Fatal("excluding one worktree changed the list or hid its sibling")
 	}
 	m = press(m, 'S')
+	m = finishUIStateSaves(t, m)
 	data, err := os.ReadFile(m.statePath)
 	if err != nil || strings.Contains(string(data), "/alpha") || strings.Contains(string(data), path) {
 		t.Fatal("saved preference missing or exposes filesystem paths")
@@ -150,6 +151,7 @@ func TestManualYoursPersistsAndCanBeUndone(t *testing.T) {
 	if m.scope != "uncertain" || len(m.rows) != 0 || !m.pending || m.repositoryGroup(repo) != "owned" || before.repositoryGroup(repo) != "uncertain" {
 		t.Fatal("manual ownership failed or mutated a pending model's preference map")
 	}
+	m = finishUIStateSaves(t, m)
 	restarted := sortingModel()
 	restarted.restoreUIState()
 	restarted.scope = "owned"

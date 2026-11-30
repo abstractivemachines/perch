@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -8,41 +9,163 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const outputLimit = 16 << 20
+// maxOutput bounds buffered Git output (16 MiB). Tests lower it to exercise
+// the overflow paths; it is atomic because watcher goroutines also run Git.
+var maxOutput atomic.Int64
 
+func init() { maxOutput.Store(16 << 20) }
+
+func outputLimit() int { return int(maxOutput.Load()) }
+
+const gitTimeout = 10 * time.Second
+
+var errOutputLimit = errors.New("Git output exceeds the size limit")
+
+// boundedBuffer keeps at most limit bytes. A refused write makes exec close the
+// pipe, so Git dies of SIGPIPE; callers check overflow instead of reporting that
+// signal. A discarding buffer keeps the first limit bytes and accepts the rest,
+// letting the command finish (stderr and previews).
+//
+// The buffer is a field, not embedded: an embedded bytes.Buffer promotes
+// ReadFrom, and io.Copy (which exec uses for the pipe) calls ReadFrom instead
+// of Write, so the limit was never applied.
 type boundedBuffer struct {
-	bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	discard  bool
+	overflow bool
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.Len() {
-		return 0, errors.New("Git output exceeds limit")
+	room := b.limit - b.buf.Len()
+	if len(p) <= room {
+		return b.buf.Write(p)
 	}
-	return b.Buffer.Write(p)
+	b.overflow = true
+	if !b.discard {
+		return 0, errOutputLimit
+	}
+	if room > 0 {
+		b.buf.Write(p[:room])
+	}
+	return len(p), nil
 }
 
+func (b *boundedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *boundedBuffer) String() string { return b.buf.String() }
+
 func git(ctx context.Context, path string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	data, _, err := gitLimited(ctx, path, outputLimit(), false, args...)
+	return data, err
+}
+
+// gitPreview keeps the first limit bytes of a long output instead of failing.
+func gitPreview(ctx context.Context, path string, limit int, args ...string) ([]byte, bool, error) {
+	return gitLimited(ctx, path, limit, true, args...)
+}
+
+// Filter inspection and the command itself have separate time budgets: listing
+// a large index must not consume the time status needs.
+func gitLimited(ctx context.Context, path string, limit int, truncate bool, args ...string) ([]byte, bool, error) {
 	var overrides []string
 	if args[0] == "status" || args[0] == "diff" {
+		inspectCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 		var err error
-		overrides, err = filterOverrides(ctx, path)
+		overrides, err = filterOverrides(inspectCtx, path)
+		cancel()
 		if err != nil {
-			return nil, fmt.Errorf("inspect Git filters: %w", err)
+			return nil, false, fmt.Errorf("inspect Git filters: %w", err)
 		}
 	}
-	return gitCommand(ctx, path, overrides, args...)
+	runCtx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	return gitOutput(runCtx, path, overrides, limit, truncate, args...)
 }
 
 func gitCommand(ctx context.Context, path string, overrides []string, args ...string) ([]byte, error) {
+	data, _, err := gitOutput(ctx, path, overrides, outputLimit(), false, args...)
+	return data, err
+}
+
+func gitOutput(ctx context.Context, path string, overrides []string, limit int, truncate bool, args ...string) ([]byte, bool, error) {
+	cmd := gitCmd(ctx, path, overrides, args...)
+	stdout := &boundedBuffer{limit: limit, discard: truncate}
+	stderr := &boundedBuffer{limit: 64 << 10, discard: true}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, false, contextError(ctx, args[0])
+		}
+		if stdout.overflow {
+			return nil, false, fmt.Errorf("git %s: %w (%d MiB)", args[0], errOutputLimit, limit>>20)
+		}
+		return nil, false, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), stdout.overflow, nil
+}
+
+// contextError names the command and the time limit; a bare "context deadline
+// exceeded" said neither. Cancellation is returned unchanged.
+func contextError(ctx context.Context, command string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("git %s timed out after %s: %w", command, gitTimeout, ctx.Err())
+	}
+	return ctx.Err()
+}
+
+// gitRecords streams NUL-terminated records instead of buffering the output,
+// so listing a large index cannot reach the output limit.
+func gitRecords(ctx context.Context, path string, each func(string) error, args ...string) error {
+	cmd := gitCmd(ctx, path, nil, args...)
+	stderr := &boundedBuffer{limit: 64 << 10, discard: true}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("git %s: %w", args[0], err)
+	}
+	// Records are paths; 64 KiB exceeds every platform's path limit.
+	reader := bufio.NewReaderSize(stdout, 64<<10)
+	var stop error
+	for stop == nil {
+		record, readErr := reader.ReadSlice(0)
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			stop = fmt.Errorf("git %s: record exceeds 64 KiB", args[0])
+			break
+		}
+		if text := strings.TrimSuffix(string(record), "\x00"); text != "" {
+			stop = each(text)
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	if stop != nil {
+		// Stop early rather than draining the rest of a large listing.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return stop
+	}
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return contextError(ctx, args[0])
+		}
+		return fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func gitCmd(ctx context.Context, path string, overrides []string, args ...string) *exec.Cmd {
 	options := []string{"--no-pager", "--no-optional-locks", "--no-lazy-fetch", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "color.ui=false", "-C", path}
 	// Config inspection must retain the user's actual values and origins. These
 	// helpers are unnecessary for metadata reads and must not run while observing.
@@ -62,15 +185,7 @@ func gitCommand(ctx context.Context, path string, overrides []string, args ...st
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
 	cmd.WaitDelay = time.Second
-	stdout, stderr := &boundedBuffer{limit: outputLimit}, &boundedBuffer{limit: 64 << 10}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.Bytes(), nil
+	return cmd
 }
 
 // Status and diff may run clean/process filters, including in nested submodules.
@@ -117,18 +232,25 @@ func filterOverrides(ctx context.Context, path string) ([]string, error) {
 				drivers[key[:end]] = true
 			}
 		}
-		data, err = gitCommand(ctx, root, nil, "ls-files", "--stage", "-z")
-		if err != nil {
-			return err
-		}
-		for _, entry := range strings.Split(string(data), "\x00") {
-			metadata, name, ok := strings.Cut(entry, "\t")
-			if !ok || !strings.HasPrefix(metadata, "160000 ") {
-				continue
+		// Collect gitlinks first, then recurse: the listing streams the whole
+		// index, which can exceed the buffered output limit in large repositories.
+		var gitlinks []string
+		err = gitRecords(ctx, root, func(entry string) error {
+			mode, name, ok := strings.Cut(entry, "\t")
+			if !ok || mode != "160000" {
+				return nil
 			}
 			if !filepath.IsLocal(name) {
 				return fmt.Errorf("invalid submodule path")
 			}
+			gitlinks = append(gitlinks, name)
+			return nil
+		}, "ls-files", "-z", "--format=%(objectmode)%x09%(path)")
+		if err != nil {
+			return err
+		}
+		// Unmerged gitlinks list once per stage; the listing is sorted.
+		for _, name := range slices.Compact(gitlinks) {
 			child := filepath.Join(root, name)
 			if _, err := os.Lstat(filepath.Join(child, ".git")); os.IsNotExist(err) {
 				continue
@@ -179,55 +301,67 @@ func ScanWithProgress(ctx context.Context, paths []string, workers int, progress
 // retain lightweight metadata/config observations without walking their files.
 func scanWithPolicy(ctx context.Context, paths []string, workers int, progress Reporter, classify func(*Repository)) Snapshot {
 	snapshot := Snapshot{SchemaVersion: 1, StartedAt: time.Now().UTC(), Complete: true, Repositories: []Repository{}, Warnings: []string{}}
-	seen := map[string]bool{}
-	for index, path := range paths {
-		progress.report(Progress{Phase: "Reading repositories", Completed: index, Total: len(paths), Path: path})
-		abs, err := filepath.Abs(path)
-		repo := Repository{Path: abs, Branches: []Branch{}, Worktrees: []Worktree{}, Errors: []string{}}
-		if err != nil {
-			repo.Errors = append(repo.Errors, err.Error())
-		} else {
-			common, e := git(ctx, abs, "rev-parse", "--path-format=absolute", "--git-common-dir")
-			if e != nil {
-				repo.Errors = append(repo.Errors, e.Error())
-			} else {
-				repo.CommonDir = strings.TrimSuffix(string(common), "\n")
-				if real, e := filepath.EvalSymlinks(repo.CommonDir); e == nil {
-					repo.CommonDir = real
-				}
-				if seen[repo.CommonDir] {
-					continue
-				}
-				seen[repo.CommonDir] = true
-				repo.Config, e = readConfig(ctx, abs)
-				if e != nil {
-					repo.Errors = append(repo.Errors, e.Error())
-				}
-				data, e := git(ctx, abs, "worktree", "list", "--porcelain", "-z")
-				if e == nil {
-					repo.Worktrees, e = parseWorktrees(data)
-				}
-				if e != nil {
-					repo.Errors = append(repo.Errors, e.Error())
-				}
-				data, e = git(ctx, abs, "for-each-ref", "--sort=refname", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)%00%(committerdate:iso-strict)%00%(subject)", "refs/heads/")
-				if e == nil {
-					repo.Branches, e = parseBranches(data)
-				}
-				if e != nil {
-					repo.Errors = append(repo.Errors, e.Error())
-				}
-			}
+	// Repository metadata and ownership use the worker pool, like worktree
+	// status: run serially, hundreds of discovered repositories meant thousands
+	// of sequential Git processes. Common directories are resolved first so
+	// several checkouts of one repository are still read once, in path order.
+	var progressMu sync.Mutex
+	completed := 0
+	step := func(phase string, total int, path string) {
+		progressMu.Lock()
+		completed++
+		progress.report(Progress{Phase: phase, Completed: completed, Total: total, Path: path})
+		progressMu.Unlock()
+	}
+	type candidate struct {
+		abs, common string
+		err         error
+	}
+	candidates := make([]candidate, len(paths))
+	progress.report(Progress{Phase: "Reading repositories", Total: len(paths)})
+	forEachParallel(len(paths), workers, func(i int) {
+		c := &candidates[i]
+		if c.abs, c.err = filepath.Abs(paths[i]); c.err != nil {
+			return
 		}
-		seedUpdatedTimes(&repo)
+		common, err := git(ctx, c.abs, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if c.err = err; err != nil {
+			return
+		}
+		c.common = strings.TrimSuffix(string(common), "\n")
+		if real, err := filepath.EvalSymlinks(c.common); err == nil {
+			c.common = real
+		}
+	})
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		repo := Repository{Path: c.abs, Branches: []Branch{}, Worktrees: []Worktree{}, Errors: []string{}}
+		if c.err != nil {
+			repo.Errors = append(repo.Errors, c.err.Error())
+		} else if seen[c.common] {
+			continue
+		} else {
+			seen[c.common] = true
+			repo.CommonDir = c.common
+		}
 		snapshot.Repositories = append(snapshot.Repositories, repo)
 	}
-	if classify != nil {
-		for i := range snapshot.Repositories {
-			progress.report(Progress{Phase: "Checking ownership", Completed: i, Total: len(snapshot.Repositories), Path: snapshot.Repositories[i].Path})
-			classify(&snapshot.Repositories[i])
-			progress.report(Progress{Phase: "Checking ownership", Completed: i + 1, Total: len(snapshot.Repositories), Path: snapshot.Repositories[i].Path})
+	repositories := len(snapshot.Repositories)
+	forEachParallel(repositories, workers, func(i int) {
+		repo := &snapshot.Repositories[i]
+		if repo.CommonDir != "" {
+			readRepositoryMetadata(ctx, repo)
 		}
+		seedUpdatedTimes(repo)
+		step("Reading repositories", repositories, repo.Path)
+	})
+	if classify != nil {
+		completed = 0
+		progress.report(Progress{Phase: "Checking ownership", Total: repositories})
+		forEachParallel(repositories, workers, func(i int) {
+			classify(&snapshot.Repositories[i])
+			step("Checking ownership", repositories, snapshot.Repositories[i].Path)
+		})
 	}
 
 	type inspection struct {
@@ -236,7 +370,6 @@ func scanWithPolicy(ctx context.Context, paths []string, workers int, progress R
 	}
 	jobs := make(chan inspection)
 	var wg sync.WaitGroup
-	var progressMu sync.Mutex
 	completed, total := 0, 0
 	for _, repo := range snapshot.Repositories {
 		if !repo.InventoryOnly {
@@ -281,6 +414,47 @@ func scanWithPolicy(ctx context.Context, paths []string, workers int, progress R
 	return snapshot
 }
 
+func readRepositoryMetadata(ctx context.Context, repo *Repository) {
+	var err error
+	repo.Config, err = readConfig(ctx, repo.Path)
+	if err != nil {
+		repo.Errors = append(repo.Errors, err.Error())
+	}
+	data, err := git(ctx, repo.Path, "worktree", "list", "--porcelain", "-z")
+	if err == nil {
+		repo.Worktrees, err = parseWorktrees(data)
+	}
+	if err != nil {
+		repo.Errors = append(repo.Errors, err.Error())
+	}
+	data, err = git(ctx, repo.Path, "for-each-ref", "--sort=refname", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)%00%(committerdate:iso-strict)%00%(subject)", "refs/heads/")
+	if err == nil {
+		repo.Branches, err = parseBranches(data)
+	}
+	if err != nil {
+		repo.Errors = append(repo.Errors, err.Error())
+	}
+}
+
+// forEachParallel calls fn for each index below n on at most workers (1–32)
+// goroutines and returns when every call has finished.
+func forEachParallel(n, workers int, fn func(int)) {
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range max(1, min(workers, 32, n)) {
+		wg.Go(func() {
+			for i := range jobs {
+				fn(i)
+			}
+		})
+	}
+	for i := range n {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+}
+
 func inspectInventory(ctx context.Context, w *Worktree) {
 	// Included/worktree-specific configuration must remain observable when an
 	// inventory-only repository changes ownership. No status or diff subprocess.
@@ -298,6 +472,22 @@ func inspectInventory(ctx context.Context, w *Worktree) {
 	if err != nil {
 		w.Error = err.Error()
 	}
+}
+
+// readStatus omits ahead/behind counts, which nothing reads and which walk
+// history for a branch far from its upstream. If listing every untracked file
+// exceeds the status output limit (an unignored node_modules or build tree),
+// untracked directories are collapsed to single "dir/" entries instead.
+func readStatus(ctx context.Context, path string) ([]byte, error) {
+	// Status gets four times the usual headroom: tracked changes cannot be
+	// collapsed, and a mass rename can list hundreds of thousands of paths.
+	args := []string{"status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--ignore-submodules=none"}
+	data, _, err := gitLimited(ctx, path, 4*outputLimit(), false, args...)
+	if errors.Is(err, errOutputLimit) {
+		args[slices.Index(args, "--untracked-files=all")] = "--untracked-files=normal"
+		data, _, err = gitLimited(ctx, path, 4*outputLimit(), false, args...)
+	}
+	return data, err
 }
 
 func inspect(ctx context.Context, w *Worktree) {
@@ -327,13 +517,18 @@ func inspectWorktree(ctx context.Context, w *Worktree, configuration bool) {
 			return
 		}
 	}
-	data, err := git(ctx, w.Path, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=none")
+	data, err := readStatus(ctx, w.Path)
 	if err != nil {
 		w.Error = err.Error()
 		return
 	}
-	// Reject a branch switch between inventory and status rather than misattribute changes.
+	// Reject a branch switch between inventory and status rather than misattribute
+	// changes. Only the leading header records count: a renamed file's original
+	// path is a record of its own and may itself start with "# branch.".
 	for _, field := range strings.Split(string(data), "\x00") {
+		if !strings.HasPrefix(field, "# ") {
+			break
+		}
 		if strings.HasPrefix(field, "# branch.head ") {
 			branch := strings.TrimPrefix(field, "# branch.head ")
 			if branch != w.Branch && !(branch == "(detached)" && w.Detached) {

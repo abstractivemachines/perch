@@ -73,6 +73,7 @@ func TestMouseTabsFiltersFooterAndMenuPersist(t *testing.T) {
 	if m.stacked || m.menu {
 		t.Fatal("menu layout action failed")
 	}
+	m = finishUIStateSaves(t, m)
 	state, err := loadUIState(m.statePath)
 	if err != nil || state.Stacked || state.Scope != "owned" || state.Sort != "name" || state.Filter != "dirty" {
 		t.Fatalf("mouse settings not persisted: %+v %v", state, err)
@@ -293,9 +294,12 @@ func TestMouseWorktreeSwitchRevealsSelectedFile(t *testing.T) {
 		t.Fatal("switching worktree left selected file outside Files viewport")
 	}
 	m.file, m.fileTop, m.fileManual = 12, 10, true
+	m.jumpToDiffFile(12)
+	m.scroll += 2 // Reading inside file 12, not at its header.
+	reading := m.scroll
 	m = clickAt(m, p.x+12, p.y+1)
-	if m.file != 12 || !m.fileManual || m.fileTop != 10 {
-		t.Fatal("clicking current checkout reset its file selection")
+	if m.file != 12 || !m.fileManual || m.fileTop != 10 || m.scroll != reading {
+		t.Fatal("clicking current checkout reset its file selection or reading position")
 	}
 	m = clickAt(m, p.x+12, p.y)
 	if m.file != 0 || m.fileManual || !strings.Contains(m.fileLines(4, 80)[0], "checkout-0-file-00.txt") {

@@ -75,7 +75,7 @@ func (p *IdentityProvider) Get(ctx context.Context) Identity {
 		return p.identity
 	}
 	p.selection = selection
-	cacheBase, _ := os.UserCacheDir()
+	cacheBase, _ := cacheRoot()
 	cachePath := filepath.Join(cacheBase, "branchwatch", "identity.json")
 	if !invalidate && configuredLogin != "" && !tokenOverride && cacheBase != "" {
 		if bytes, err := readCacheFile(cachePath, 1<<20); err == nil {

@@ -95,6 +95,7 @@ func TestHistoryWindowsKeyboardMouseAndSavedPreference(t *testing.T) {
 	if m.activityTimeLabel(now.Add(-20*time.Hour)) != "" {
 		t.Fatal("history setting extended dashboard ages")
 	}
+	m = finishUIStateSaves(t, m)
 	restarted := testModel()
 	restarted.restoreUIState()
 	if restarted.historyWindow() != 48 || restarted.history {
@@ -156,6 +157,7 @@ func TestHistoryRetainsCleanFilesAndRemovedWorktrees(t *testing.T) {
 }
 func TestActivityHistoryPersistsAndMergesConcurrentSessions(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Cleanup(func() { hunkFingerprintKey.Store(nil) }) // Loading history sets the process-wide key.
 	m := historyFixture(t)
 	m.restoreActivityHistory()
 	m.recordActivity([]string{filepath.Join(m.current().Path, "file.txt")})
@@ -202,7 +204,7 @@ func TestActivityHistoryPersistsAndMergesConcurrentSessions(t *testing.T) {
 func TestHistoryStorageRejectsInvalidDataAndKeepsErrorsVisible(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "history.json")
-	for _, data := range []string{"broken", `{"version":2}`, `{"version":1,"records":[{"repo_key":"/repo","repo_path":"/repo","worktree":"/repo","file":"../escape","group":"owned"}]}`, strings.Repeat("x", maxHistoryBytes+1)} {
+	for _, data := range []string{"broken", `{"version":3}`, `{"version":1,"records":[{"repo_key":"/repo","repo_path":"/repo","worktree":"/repo","file":"../escape","group":"owned"}]}`, strings.Repeat("x", maxHistoryBytes+1)} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}

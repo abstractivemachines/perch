@@ -90,8 +90,13 @@ func (h diffHunk) details(activity, age string, width int) string {
 
 // Fit the shared column to the longest actual status, rather than spreading
 // labels and counts across a preallocated width. All hunks keep aligned code.
-func sizeDiffGutters(rows []diffRow) {
+// sizeDiffGutters gives every row one gutter width: at least the given widths
+// and wide enough for the rows' own gutters.
+func sizeDiffGutters(rows []diffRow, minimums ...int) {
 	wide, compact := 2, 2
+	if len(minimums) == 2 {
+		wide, compact = max(wide, minimums[0]), max(compact, minimums[1])
+	}
 	for _, row := range rows {
 		wide = max(wide, ansi.StringWidth(row.gutter))
 		compact = max(compact, ansi.StringWidth(row.compactGutter))
@@ -120,7 +125,7 @@ func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
 	for _, hunk := range previous.hunks {
 		prior[hunk.fingerprint] = append(prior[hunk.fingerprint], hunk.at)
 	}
-	now := time.Now()
+	now := m.advanceClock(wallNow())
 	next := hunkHistory{seen: now, hunks: make([]observedHunk, len(prepared.hunks))}
 	for i, hunk := range prepared.hunks {
 		at := time.Time{}
@@ -134,7 +139,6 @@ func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
 	}
 	m.hunkHistory[key] = next
 	m.historyRevision++
-	m.clock = now
 	// Keep only compact fingerprints, never old file contents, and bound both
 	// the number of remembered comparisons and the total number of hunks.
 	count := 0
@@ -161,17 +165,49 @@ func (m model) decorateHunks(rows []diffRow, prepared *preparedDiff) {
 	history := m.hunkHistory[m.diffKey]
 	for i := range rows {
 		row := &rows[i]
-		index := row.hunkID - 1
-		if !row.hunkDetails || index < 0 || index >= len(history.hunks) || index >= len(prepared.hunks) {
+		if !row.hunkDetails {
 			continue
 		}
-		hunk, observed := prepared.hunks[index], history.hunks[index]
-		if hunk.fingerprint != observed.fingerprint {
-			continue
+		if wide, compact, ok := m.hunkGutter(history, prepared, row.hunkID-1); ok {
+			row.gutter, row.compactGutter = wide, compact
 		}
-		age := strings.TrimSuffix(m.activityTimeLabel(observed.at), " ago")
-		marker := m.activityMarker(observed.at, false, reset)
-		row.gutter = hunk.details(marker, age, diffGutterWidth)
-		row.compactGutter = hunk.details(marker, age, compactDiffGutterWidth)
 	}
+}
+
+func (m model) hunkGutter(history hunkHistory, prepared *preparedDiff, index int) (wide, compact string, ok bool) {
+	if index < 0 || index >= len(history.hunks) || index >= len(prepared.hunks) {
+		return "", "", false
+	}
+	hunk, observed := prepared.hunks[index], history.hunks[index]
+	if hunk.fingerprint != observed.fingerprint {
+		return "", "", false
+	}
+	age := strings.TrimSuffix(m.activityTimeLabel(observed.at), " ago")
+	marker := m.activityMarker(observed.at, false, reset)
+	return hunk.details(marker, age, diffGutterWidth), hunk.details(marker, age, compactDiffGutterWidth), true
+}
+
+// streamGutterWidths sizes the hunk gutter over every prepared file in the
+// stream: hunk labels, counts and activity details. Sized to the visible rows
+// only, the gutter moved the split separator and both code columns whenever a
+// hunk with a longer status scrolled past.
+func (m model) streamGutterWidths() (wide, compact int) {
+	decorate := !m.snapshot.Cached && !m.inventoryOnly()
+	for _, section := range m.stream {
+		p := planned(section)
+		if p == nil {
+			continue
+		}
+		wide, compact = max(wide, p.gutterWide), max(compact, p.gutterCompact)
+		if !decorate || section.diff.Truncated || section.diff.Binary {
+			continue
+		}
+		history := m.hunkHistory[section.key]
+		for i := range min(len(history.hunks), len(p.hunks)) {
+			if w, c, ok := m.hunkGutter(history, p, i); ok {
+				wide, compact = max(wide, ansi.StringWidth(w)), max(compact, ansi.StringWidth(c))
+			}
+		}
+	}
+	return wide, compact
 }

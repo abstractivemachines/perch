@@ -28,9 +28,16 @@ type diffSection struct {
 	memory               int
 }
 
+// streamAnchor records a reading position. Split/unified and folded/unfolded
+// layouts of one preview have different row counts, so a row number alone
+// pointed at a different line after a layout change; the source line does not.
 type streamAnchor struct {
-	path   string
-	offset int
+	path     string
+	offset   int           // row within the section, in the layout it came from
+	line     int           // source line shown on that row, or -1
+	past     int           // rows past the plan: the truncation notice and the gap before the next file
+	prepared *preparedDiff // the preview and layout the row belongs to
+	shape    int
 }
 
 func defaultStaged(change monitor.Change, filter string) bool {
@@ -200,7 +207,8 @@ func (m model) streamRowsRange(first, last int) []diffRow {
 	for i := first; i <= last; i++ {
 		rows = append(rows, m.streamChunk(i, 0, m.streamSectionHeight(i))...)
 	}
-	sizeDiffGutters(rows)
+	wide, compact := m.streamGutterWidths()
+	sizeDiffGutters(rows, wide, compact)
 	return rows
 }
 
@@ -238,7 +246,8 @@ func (m model) streamWindow(start, end int) ([]diffRow, int) {
 		rows = append(rows, m.streamChunk(i, max(0, start-base), min(height, end-base))...)
 		base += height
 	}
-	sizeDiffGutters(rows)
+	wide, compact := m.streamGutterWidths()
+	sizeDiffGutters(rows, wide, compact)
 	return rows, origin
 }
 func (m model) diffViewportRows(height int) ([]diffRow, int) {
@@ -249,12 +258,114 @@ func (m model) diffViewportRows(height int) ([]diffRow, int) {
 	return rows, m.scroll - origin
 }
 
-func (m model) diffAnchor() streamAnchor {
+func (m model) diffAnchor() streamAnchor { return m.anchorAt(m.scroll) }
+
+func (m model) anchorAt(row int) streamAnchor {
 	if len(m.stream) == 0 {
 		return streamAnchor{}
 	}
-	index, offset := m.streamLocation(m.scroll)
-	return streamAnchor{path: m.stream[index].key.path, offset: offset}
+	index, offset := m.streamLocation(row)
+	section := m.stream[index]
+	anchor := streamAnchor{path: section.key.path, offset: offset, line: -1, prepared: section.prepared, shape: m.streamShape()}
+	if p := planned(section); p != nil && offset >= 1 {
+		if rows := p.plans[anchor.shape].rows; offset-1 < len(rows) {
+			anchor.line = planRowLine(rows, offset-1)
+		} else {
+			anchor.past = offset - len(rows)
+		}
+	}
+	return anchor
+}
+
+// planned returns a section's prepared preview when its rows come from a plan.
+func planned(section diffSection) *preparedDiff {
+	if section.ready && section.err == "" && section.diff.Text != "" {
+		return section.prepared
+	}
+	return nil
+}
+
+func primaryLine(r plannedRow) int {
+	if r.left >= 0 {
+		return int(r.left)
+	}
+	return int(r.right)
+}
+
+// planRowLine returns the source line a plan row shows: a fold stands for the
+// first line it hides, and a hunk's detail row for the hunk header.
+func planRowLine(rows []plannedRow, i int) int {
+	if line := primaryLine(rows[i]); line >= 0 {
+		return line
+	}
+	for j := i - 1; j >= 0; j-- {
+		if line := primaryLine(rows[j]); line >= 0 {
+			if rows[i].kind == planFold {
+				return line + 1
+			}
+			return line
+		}
+	}
+	return -1
+}
+
+// planLineRow finds the row showing a source line, or the fold hiding it.
+func planLineRow(rows []plannedRow, line int) (int, bool) {
+	last := -1
+	for i, r := range rows {
+		if int(r.left) == line || int(r.right) == line {
+			return i, true
+		}
+		if r.kind == planFold && last >= 0 && last < line {
+			next := -1
+			for _, after := range rows[i+1:] {
+				if next = primaryLine(after); next >= 0 {
+					break
+				}
+			}
+			if next < 0 || line < next {
+				return i, true
+			}
+		}
+		if l := primaryLine(r); l >= 0 {
+			last = l
+		}
+	}
+	return 0, false
+}
+
+// anchorRow returns the anchor's stream row in the current layout. A layout
+// change of the same preview translates through the source line; refreshed
+// content keeps the row offset, as before.
+func (m model) anchorRow(anchor streamAnchor) (int, bool) {
+	start := 0
+	for i, section := range m.stream {
+		height := m.streamSectionHeight(i)
+		if section.key.path != anchor.path {
+			start += height
+			continue
+		}
+		local := anchor.offset
+		if p := planned(section); p != nil && p == anchor.prepared && m.streamShape() != anchor.shape {
+			if anchor.line >= 0 {
+				if row, ok := planLineRow(p.plans[m.streamShape()].rows, anchor.line); ok {
+					local = 1 + row
+				}
+			} else if anchor.past > 0 {
+				local = len(p.plans[m.streamShape()].rows) + anchor.past
+			}
+		}
+		return start + min(local, height-1), true
+	}
+	return 0, false
+}
+
+func (m model) sectionStart(index int) int {
+	start := 0
+	for i := range min(index, len(m.stream)) {
+		start += m.streamSectionHeight(i)
+	}
+	return start
 }
 
 func (m model) sectionHeight(section diffSection) int {
@@ -311,14 +422,9 @@ func (m *model) restoreDiffAnchor(anchor streamAnchor) {
 	if anchor.path == "" || len(m.stream) == 0 {
 		return
 	}
-	start := 0
-	for i, section := range m.stream {
-		height := m.streamSectionHeight(i)
-		if section.key.path == anchor.path {
-			m.scroll = start + min(anchor.offset, height-1)
-			return
-		}
-		start += height
+	if row, ok := m.anchorRow(anchor); ok {
+		m.scroll = row
+		return
 	}
 	// If the current file was committed or removed, show the closest surviving
 	// file rather than retaining an offset into an unrelated file's contents.

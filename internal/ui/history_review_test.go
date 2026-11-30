@@ -38,6 +38,15 @@ func TestReviewDeletedDirectoryIsNotHistoryFile(t *testing.T) {
 			t.Fatalf("deleted directories recorded as files: %v", names)
 		}
 	}
+	// The deleted file itself is still recorded; an empty history would also
+	// pass the directory check above.
+	recorded := false
+	for _, r := range m.historyRecords {
+		recorded = recorded || (r.File == name && r.Action == "deleted")
+	}
+	if !recorded {
+		t.Fatalf("deleted file not recorded: %v", names)
+	}
 }
 func TestReviewIncompleteInventoryDoesNotClaimRemoval(t *testing.T) {
 	m := historyFixture(t)
@@ -46,7 +55,7 @@ func TestReviewIncompleteInventoryDoesNotClaimRemoval(t *testing.T) {
 	m.snapshot.Repositories[0].Worktrees = nil
 	m.snapshot.Repositories[0].Errors = []string{"git worktree list timed out"}
 	got := m.historyCurrent(r)
-	if strings.Contains(got, "removed") {
+	if strings.Contains(got, "removed") || got != "current state unavailable" {
 		t.Fatalf("failed inventory reported %q", got)
 	}
 }

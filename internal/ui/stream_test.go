@@ -322,8 +322,8 @@ func TestStreamResizeKeepsFileAndOffset(t *testing.T) {
 	anchor := m.diffAnchor()
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 65, Height: 25})
 	got := next.(model)
-	if got.diffAnchor() != anchor {
-		t.Fatalf("narrow layout moved reader: %v -> %v", anchor, got.diffAnchor())
+	if after := got.diffAnchor(); after.path != anchor.path || after.line != anchor.line || anchor.line < 0 {
+		t.Fatalf("narrow layout moved reader: %+v -> %+v", anchor, after)
 	}
 	for _, line := range strings.Split(got.View().Content, "\n") {
 		if ansi.StringWidth(line) > 65 {

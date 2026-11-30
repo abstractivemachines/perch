@@ -141,6 +141,7 @@ func TestMouseHitTestingScrollAndDragPersistence(t *testing.T) {
 		m = next.(model)
 		next, _ = m.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft})
 		m = next.(model)
+		m = finishUIStateSaves(t, m)
 		saved, err := loadUIState(m.statePath)
 		if err != nil || saved.WorktreePercent != m.worktreePercent || saved.WorktreePercent == 0 {
 			t.Fatalf("drag not persisted: %+v %v", saved, err)
@@ -253,6 +254,7 @@ func TestPaneGeometryExtremesAndSettings(t *testing.T) {
 	m = press(m, 'e')
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModCtrl})
 	m = next.(model)
+	m = finishUIStateSaves(t, m)
 	s, err := loadUIState(m.statePath)
 	if err != nil || s.Filter != "dirty" || !s.Unfold || s.WorktreePercent == 0 {
 		t.Fatalf("new settings not saved: %+v %v", s, err)

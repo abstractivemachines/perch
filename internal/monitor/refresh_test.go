@@ -173,8 +173,15 @@ func TestRefreshRequestMergeIsBoundedAndImmutable(t *testing.T) {
 	for i := 0; i < 600; i++ {
 		r = r.Merge(RefreshRequest{Worktrees: []string{"two"}, Files: []string{fmt.Sprintf("two/%d", i)}})
 	}
-	if !r.Full || !slices.Equal(copy.Worktrees, []string{"one"}) || !slices.Equal(copy.Files, []string{"one/a"}) {
-		t.Fatal("overflow lost invalidation or modified a command's request")
+	// Many files collapse to their worktrees instead of a full rescan.
+	if r.Full || !slices.Equal(r.Worktrees, []string{"one", "two"}) || !slices.Equal(r.Files, r.Worktrees) || !slices.Equal(copy.Worktrees, []string{"one"}) || !slices.Equal(copy.Files, []string{"one/a"}) {
+		t.Fatalf("file overflow widened the scope or modified a command's request: %+v", r)
+	}
+	for i := 0; i < 600; i++ {
+		r = r.Merge(RefreshRequest{Worktrees: []string{fmt.Sprintf("tree-%d", i)}})
+	}
+	if !r.Full {
+		t.Fatal("too many invalidated worktrees did not fall back to a full refresh")
 	}
 }
 

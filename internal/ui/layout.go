@@ -168,7 +168,7 @@ func (m model) listRow(text string, at time.Time, active bool, indent, width int
 func (m model) visiblePageEntries(paneIndex, height int) int {
 	entries, index, top, manual := m.navigationLines(), m.worktree, m.navTop, m.navManual
 	if paneIndex == 1 {
-		entries, index, top, manual = m.fileEntries(m.geometry()[1].w), m.file, m.fileTop, m.fileManual
+		entries, index, top, manual = m.fileEntryLayout(), m.file, m.fileTop, m.fileManual
 	}
 	start := listStart(entries, index, height, top, manual)
 	seen := map[int]bool{}
@@ -252,29 +252,61 @@ func tail(s string, width int) string {
 	}
 	return s
 }
-func (m model) fileEntries(width int) []listLine {
-	var lines []listLine
-	dir := ""
+
+// fileEntryLayout lists the file pane's rows (directory headings and files)
+// without formatting them. Scrolling, hit testing and paging need only the
+// structure; formatting every row on each frame grew with the change count.
+func (m model) fileEntryLayout() []listLine {
 	changes := m.changes()
-	directories := map[string]time.Time{}
-	if w := m.current(); w != nil && !m.inventoryOnly() {
-		for _, c := range changes {
-			at := m.activity[filepath.Join(w.Path, c.Path)]
-			if at.After(directories[filepath.Dir(c.Path)]) {
-				directories[filepath.Dir(c.Path)] = at
-			}
-		}
-	}
+	lines := make([]listLine, 0, len(changes))
+	dir := ""
 	for i, c := range changes {
 		next := filepath.Dir(c.Path)
 		if next != dir && next != "." {
+			lines = append(lines, listLine{index: i, group: true})
+		}
+		dir = next
+		lines = append(lines, listLine{index: i})
+	}
+	return lines
+}
+
+// fileEntries returns every row formatted.
+func (m model) fileEntries(width int) []listLine {
+	lines := m.fileEntryLayout()
+	m.formatFileEntries(lines, width)
+	return lines
+}
+
+// formatFileEntries formats the given rows of the file pane in place.
+func (m model) formatFileEntries(lines []listLine, width int) {
+	changes := m.changes()
+	w := m.current()
+	live := w != nil && !m.inventoryOnly()
+	var directories map[string]time.Time
+	for _, line := range lines {
+		if line.group && live && directories == nil {
+			directories = map[string]time.Time{}
+			for _, c := range changes {
+				at := m.activity[filepath.Join(w.Path, c.Path)]
+				if at.After(directories[filepath.Dir(c.Path)]) {
+					directories[filepath.Dir(c.Path)] = at
+				}
+			}
+		}
+	}
+	for k := range lines {
+		i := lines[k].index
+		c := changes[i]
+		next := filepath.Dir(c.Path)
+		if lines[k].group {
 			at := directories[next]
 			// Folder rows reserve the same index/worktree status columns as files.
 			lead := "    " + folderIcon + " "
 			text := muted + lead + tail(safe(next)+"/", max(0, width-listGutterWidth-ansi.StringWidth(lead))) + reset
-			lines = append(lines, listLine{text: m.listRow(text, at, false, 0, width), index: i, group: true})
+			lines[k].text = m.listRow(text, at, false, 0, width)
+			continue
 		}
-		dir = next
 		nameIndent := ""
 		if next != "." {
 			nameIndent = "  "
@@ -288,7 +320,14 @@ func (m model) fileEntries(width int) []listLine {
 		if i < len(m.stream) {
 			staged = m.stream[i].key.staged
 		}
-		if st, ok := m.stats[c.Path]; ok && m.current() != nil && m.statsPath == m.current().Path && m.statsStaged == staged {
+		stats := m.stats
+		if m.statsStaged != staged {
+			stats = nil
+			if m.statsOther.path == m.statsPath && m.statsOther.staged == staged {
+				stats = m.statsOther.stats
+			}
+		}
+		if st, ok := stats[c.Path]; ok && w != nil && m.statsPath == w.Path {
 			if st.Binary {
 				counts = " binary"
 			} else {
@@ -299,7 +338,7 @@ func (m model) fileEntries(width int) []listLine {
 			section := m.stream[i]
 			if section.ready && !section.dirty && section.err == "" && !section.diff.Truncated {
 				switch {
-				case section.diff.Binary || strings.Contains("\n"+section.diff.Text, "\nBinary files "):
+				case section.diff.Binary:
 					counts = " binary"
 				case section.change.Kind == "untracked":
 					counts = fmt.Sprintf(" +%d", section.diff.AddedLines)
@@ -322,7 +361,7 @@ func (m model) fileEntries(width int) []listLine {
 		}
 		at := time.Time{}
 		age := ""
-		if w := m.current(); w != nil && !m.inventoryOnly() {
+		if live {
 			at = m.activity[filepath.Join(w.Path, c.Path)]
 			age = m.activityLabel(filepath.Join(w.Path, c.Path))
 		}
@@ -344,10 +383,8 @@ func (m model) fileEntries(width int) []listLine {
 				text += muted + " · " + age + reset
 			}
 		}
-		text = m.listRow(text, at, i == m.file, 0, width)
-		lines = append(lines, listLine{text: text, index: i})
+		lines[k].text = m.listRow(text, at, i == m.file, 0, width)
 	}
-	return lines
 }
 func (m model) fileLines(height, width int) []string {
 	if m.snapshot.Cached {
@@ -356,13 +393,15 @@ func (m model) fileLines(height, width int) []string {
 	if m.inventoryOnly() {
 		return []string{muted + "Other repository · inventory only" + reset, muted + "Use --repo to monitor files" + reset}
 	}
-	entries := m.fileEntries(width)
+	entries := m.fileEntryLayout()
 	if len(entries) == 0 {
 		return []string{muted + "No matching changes" + reset}
 	}
 	start := listStart(entries, m.file, height, m.fileTop, m.fileManual)
-	var lines []string
-	for _, e := range entries[start:] {
+	visible := entries[start:min(len(entries), start+max(1, height))]
+	m.formatFileEntries(visible, width)
+	lines := make([]string, 0, len(visible))
+	for _, e := range visible {
 		lines = append(lines, e.text)
 	}
 	return lines

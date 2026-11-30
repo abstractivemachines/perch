@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,6 +32,8 @@ type snapshotMsg monitor.Snapshot
 type refreshMsg struct {
 	result   monitor.RefreshResult
 	identity monitor.Identity
+	scopes   *activityScopes // resolved off the Update goroutine
+	manual   bool            // requested with r; applies even while paused
 }
 type tickMsg struct{}
 type pulseMsg struct{}
@@ -103,6 +107,8 @@ type model struct {
 	searchResults                                   []searchResult
 	activity                                        map[string]time.Time
 	clock                                           time.Time
+	activityScopes                                  *activityScopes
+	changeMemo                                      *changesMemo
 	ageRunning                                      bool
 	ageDue                                          time.Time
 	ageGeneration                                   uint64
@@ -110,6 +116,7 @@ type model struct {
 	statsPath                                       string
 	statsStaged                                     bool
 	statsError                                      string
+	statsOther                                      statsSide // the other comparison side, last loaded
 	statsGeneration                                 int
 	cancelStats                                     context.CancelFunc
 	prepared                                        *preparedDiff
@@ -127,6 +134,11 @@ type model struct {
 	historyWriter                                   *historyWriter
 	historyRevision, historySaved                   uint64
 	historySavePending, historySaving               bool
+	stateBase, stateSavingBase                      uiState // preferences as last written by this instance
+	stateSaving                                     bool
+	stateWriter                                     *uiStateWriter
+	manualPending                                   bool // r pressed while paused and busy
+	anchorPlaced                                    bool // this update positioned the diff after a layout change itself
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -135,6 +147,7 @@ func Run(ctx context.Context, opts Options) error {
 	m := model{ctx: ctx, opts: opts, width: 120, height: 30, busy: true, split: true}
 	m.progressEvents = make(chan monitor.Progress, 1)
 	m.identity = &monitor.IdentityProvider{}
+	m.changeMemo = &changesMemo{}
 	m.scope = "all"
 	m.restoreUIState()
 	m.restoreActivityHistory()
@@ -149,21 +162,36 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	final, runErr := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	err = runErr
+	var unsaved []error
 	if last, ok := final.(model); ok {
+		if saveErr := last.flushUIState(); saveErr != nil {
+			unsaved = append(unsaved, fmt.Errorf("UI settings: %w", saveErr))
+		}
 		if saveErr := last.flushHistory(); saveErr != nil {
-			return fmt.Errorf("saving activity history: %w", saveErr)
+			unsaved = append(unsaved, fmt.Errorf("activity history: %w", saveErr))
 		}
 	}
 	if ctx.Err() != nil {
-		return nil
+		err = nil
+	}
+	if len(unsaved) > 0 {
+		if err != nil {
+			// The program failed: report both, and let the caller fail too.
+			return errors.Join(err, fmt.Errorf("not saved: %w", errors.Join(unsaved...)))
+		}
+		return fmt.Errorf("%w: %w", ErrNotSaved, errors.Join(unsaved...))
 	}
 	return err
 }
 
+// ErrNotSaved reports state that could not be written when the dashboard
+// quit. The session itself ended normally, so callers warn instead of failing.
+var ErrNotSaved = errors.New("not saved")
+
 func (m model) Init() tea.Cmd {
 	var age tea.Cmd
 	if m.hasActivityAges() {
-		age = func() tea.Msg { return ageMsg(time.Now()) }
+		age = func() tea.Msg { return ageMsg(wallNow()) }
 	}
 	return tea.Batch(m.scan(), m.tick(), m.waitFilesystem(), m.waitProgress(), age)
 }
@@ -226,15 +254,27 @@ func (m model) refresh(request monitor.RefreshRequest) tea.Cmd {
 			identity = m.identity.Get(m.ctx)
 		}
 		result := monitor.RefreshIncremental(m.ctx, m.snapshot, request, m.opts.Paths, m.opts.Roots, m.opts.Workers, identity, report, owned)
-		if m.ctx.Err() == nil && result.SaveInventory && result.Snapshot.Complete {
+		if m.ctx.Err() == nil && result.SaveInventory {
 			result.Snapshot.Warnings = slices.DeleteFunc(result.Snapshot.Warnings, func(w string) bool { return strings.HasPrefix(w, "Inventory cache: ") })
 			if err := monitor.SaveInventory("", m.opts.Paths, m.opts.Roots, result.Snapshot); err != nil {
 				result.Snapshot.Warnings = append(result.Snapshot.Warnings, "Inventory cache: "+err.Error())
 			}
 		}
-		return refreshMsg{result: result, identity: identity}
+		return refreshMsg{result: result, identity: identity, scopes: resolveActivityScopes(result.Snapshot)}
 	}
 }
+
+// refreshManually marks the result as requested: Space pauses automatic
+// refresh, and r previously did nothing while paused.
+func (m model) refreshManually(request monitor.RefreshRequest) tea.Cmd {
+	refresh := m.refresh(request)
+	return func() tea.Msg {
+		msg := refresh().(refreshMsg)
+		msg.manual = true
+		return msg
+	}
+}
+
 func (m model) tick() tea.Cmd {
 	if m.opts.Interval <= 0 {
 		return nil
@@ -257,24 +297,55 @@ func (m model) inventoryOnly() bool {
 	return m.current() != nil && m.snapshot.Repositories[m.rows[m.worktree].repo].InventoryOnly
 }
 
+// changesMemo caches the filtered, sorted change list. View asks for it several
+// times per frame; copying and sorting a large list each time made every frame
+// slower as the change list grew. Callers must not modify the result.
+type changesMemo struct {
+	mu     sync.Mutex
+	status *monitor.Status
+	first  *monitor.Change // detects a replaced change slice
+	count  int
+	filter string
+	result []monitor.Change
+}
+
 func (m model) changes() []monitor.Change {
-	if w := m.current(); w != nil && w.Status != nil {
-		changes := make([]monitor.Change, 0, len(w.Status.Changes))
-		for _, c := range w.Status.Changes {
-			if m.matchesChange(c) {
-				changes = append(changes, c)
-			}
-		}
-		sort.SliceStable(changes, func(i, j int) bool {
-			a, b := filepath.Dir(changes[i].Path), filepath.Dir(changes[j].Path)
-			if a != b {
-				return a < b
-			}
-			return changes[i].Path < changes[j].Path
-		})
-		return changes
+	w := m.current()
+	if w == nil || w.Status == nil {
+		return nil
 	}
-	return nil
+	if m.changeMemo == nil {
+		return m.sortedChanges(w.Status)
+	}
+	var first *monitor.Change
+	if len(w.Status.Changes) > 0 {
+		first = &w.Status.Changes[0]
+	}
+	memo := m.changeMemo
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if memo.status != w.Status || memo.first != first || memo.count != len(w.Status.Changes) || memo.filter != m.filter {
+		memo.status, memo.first, memo.count, memo.filter = w.Status, first, len(w.Status.Changes), m.filter
+		memo.result = m.sortedChanges(w.Status)
+	}
+	return memo.result[:len(memo.result):len(memo.result)]
+}
+
+func (m model) sortedChanges(status *monitor.Status) []monitor.Change {
+	changes := make([]monitor.Change, 0, len(status.Changes))
+	for _, c := range status.Changes {
+		if m.matchesChange(c) {
+			changes = append(changes, c)
+		}
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		a, b := filepath.Dir(changes[i].Path), filepath.Dir(changes[j].Path)
+		if a != b {
+			return a < b
+		}
+		return changes[i].Path < changes[j].Path
+	})
+	return changes
 }
 
 func (m *model) loadDiff(resetPosition bool) tea.Cmd {
@@ -309,7 +380,7 @@ func (m *model) pickFile() tea.Cmd {
 	m.syncDiffSelection()
 	cmd := m.scheduleStream()
 	if w := m.current(); w == nil || m.statsPath != w.Path || m.statsStaged != m.staged {
-		stats := m.loadStats()
+		stats := m.selectStats()
 		return tea.Batch(cmd, stats)
 	}
 	return cmd
@@ -325,9 +396,10 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if updated.paused && m.paused && m.scroll != updated.scroll {
 		updated.pausedDiff = true
 	}
-	if len(m.stream) > 0 && m.streamPath == updated.streamPath && m.streamFilter == updated.streamFilter && m.file == updated.file && m.streamShape() != updated.streamShape() {
+	if len(m.stream) > 0 && m.streamPath == updated.streamPath && m.streamFilter == updated.streamFilter && m.file == updated.file && m.streamShape() != updated.streamShape() && !updated.anchorPlaced {
 		updated.restoreDiffAnchor(m.diffAnchor())
 	}
+	updated.anchorPlaced = false
 	updated.syncDiffSelection()
 	cmd = tea.Batch(cmd, updated.scheduleStream())
 	if !reflect.DeepEqual(updated.excludedWorktrees, m.excludedWorktrees) || !reflect.DeepEqual(updated.ownedRepositories, m.ownedRepositories) {
@@ -353,10 +425,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		updated.menuIndex = max(0, min(updated.menuIndex, len(updated.menuControls())-1))
 	}
 	if updated.statePath != "" && updated.drag == 0 && (!reflect.DeepEqual(updated.uiState(), m.uiState()) || m.drag != 0) {
-		updated.stateError = ""
-		if err := saveUIState(updated.statePath, updated.uiState()); err != nil {
-			updated.stateError = "Saving UI settings: " + err.Error()
-		}
+		cmd = tea.Batch(cmd, updated.queueUIStateSave())
 	}
 	cmd = tea.Batch(cmd, updated.scheduleAgeTick())
 	cmd = updated.scheduleHistorySave(cmd)
@@ -375,13 +444,19 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case historySaveMsg:
 		return m.beginHistorySave()
+	case uiStateSavedMsg:
+		return m, m.uiStateSaved(msg.err)
 	case historySavedMsg:
 		m.historySaving = false
+		if msg.err != nil {
+			// Retry later; marking the failed revision saved left everything
+			// observed until the next change unsaved.
+			m.historyError = "Activity history: " + msg.err.Error()
+			m.historySavePending = true
+			return m, tea.Tick(historyRetryDelay, func(time.Time) tea.Msg { return historySaveMsg{} })
+		}
 		m.historySaved = msg.revision
 		m.historyError = ""
-		if msg.err != nil {
-			m.historyError = "Activity history: " + msg.err.Error()
-		}
 		return m, nil
 	case timedAgeMsg:
 		if msg.generation != m.ageGeneration {
@@ -391,7 +466,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case ageMsg:
 		m.ageRunning = false
 		m.ageDue = time.Time{}
-		m.clock = time.Time(msg)
+		m.advanceClock(time.Time(msg))
 		m.pruneActivity()
 		return m, nil
 	case statsMsg:
@@ -438,8 +513,12 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.waitFilesystem()
 		}
 		paths := msg.notice.Paths
-		if len(msg.notice.Request.Files) > 0 {
-			paths = msg.notice.Request.Files
+		// A worktree root in Files stands for the whole worktree (an index
+		// write, or a burst collapsed by Merge), not an edited file.
+		if files := slices.DeleteFunc(slices.Clone(msg.notice.Request.Files), func(f string) bool {
+			return slices.Contains(msg.notice.Request.Worktrees, f)
+		}); len(files) > 0 {
+			paths = files
 		}
 		m.recordActivity(paths)
 		var age tea.Cmd
@@ -472,9 +551,14 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case refreshMsg:
 		m.lastIdentity = msg.identity
-		return m.applySnapshot(msg.result)
+		// Scopes describe this result's snapshot; a result discarded while paused
+		// must not replace the scopes of the snapshot still shown.
+		if msg.scopes != nil && (!m.paused || msg.manual) {
+			m.activityScopes = msg.scopes
+		}
+		return m.applySnapshot(msg.result, msg.manual)
 	case snapshotMsg:
-		return m.applySnapshot(monitor.RefreshResult{Snapshot: monitor.Snapshot(msg), Full: true, UpdateWatches: true})
+		return m.applySnapshot(monitor.RefreshResult{Snapshot: monitor.Snapshot(msg), Full: true, UpdateWatches: true}, false)
 	case diffMsg:
 		if msg.generation != m.generation {
 			return m, nil
@@ -530,11 +614,12 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.statsGeneration++
 			} else if !m.busy {
-				m.busy = true
-				m.pending = false
+				m.busy, m.pending, m.manualPending = true, false, false
 				m.pendingRefresh = monitor.RefreshRequest{}
 				return m, m.scan()
 			} else {
+				// Resuming refreshes anyway; an r pressed while paused is covered.
+				m.manualPending = false
 				// The in-flight refresh may cover another worktree, and pausing
 				// canceled previews. Reconcile after it finishes before going idle.
 				m.pending = true
@@ -543,7 +628,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case "H":
 			m.history, m.historyMessage = true, ""
 			m.help, m.branches, m.config, m.ownership, m.full = false, false, false, false, false
-			m.clock = time.Now()
+			m.advanceClock(wallNow())
 		case "m":
 			m.menu, m.menuIndex = true, 0
 		case "?":
@@ -634,13 +719,13 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			stats := m.loadStats()
 			return m, tea.Batch(cmd, stats)
 		case "r":
-			if !m.busy && !m.paused {
+			if !m.busy {
 				m.busy = true
-				return m, m.scan()
-			} else if m.busy && !m.paused {
-				m.pending = true
-				m.pendingRefresh = m.pendingRefresh.Merge(monitor.RefreshRequest{Full: true})
+				return m, m.refreshManually(monitor.RefreshRequest{Full: true})
 			}
+			m.pending = true
+			m.pendingRefresh = m.pendingRefresh.Merge(monitor.RefreshRequest{Full: true})
+			m.manualPending = m.manualPending || m.paused
 		case "shift+right":
 			m.horizontal += 16
 		case "shift+left":
@@ -1118,12 +1203,33 @@ func lineAt(lines []string, i int) string {
 	return ""
 }
 
-func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) {
+func (m model) applySnapshot(result monitor.RefreshResult, manual bool) (tea.Model, tea.Cmd) {
+	next, cmd := m.applyRefreshResult(result, manual)
+	updated := next.(model)
+	// The other comparison side's counts predate this refresh, including a side
+	// the stats reload just swapped out; reusing them showed stale line counts.
+	if result.Affects(updated.statsOther.path) {
+		updated.statsOther = statsSide{}
+	}
+	return updated, cmd
+}
+
+func (m model) applyRefreshResult(result monitor.RefreshResult, manual bool) (tea.Model, tea.Cmd) {
 	m.historyCache = nil
-	if m.paused {
+	if m.paused && !manual {
 		m.busy = false
 		m.pending = true
+		if m.manualPending {
+			// r was pressed during this automatic refresh; run it now.
+			m.manualPending, m.pending, m.busy = false, false, true
+			request := m.pendingRefresh.Merge(monitor.RefreshRequest{Full: true})
+			m.pendingRefresh = monitor.RefreshRequest{}
+			return m, m.refreshManually(request)
+		}
 		return m, nil
+	}
+	if manual && m.paused {
+		m.pausedDiff = true // Show the refreshed previews, as explicit navigation does.
 	}
 	path, file := "", ""
 	if w := m.current(); w != nil {
@@ -1132,11 +1238,14 @@ func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) 
 	if cs := m.changes(); m.file < len(cs) && m.file >= 0 {
 		file = cs[m.file].Path
 	}
+	if result.Affects(m.statsOther.path) {
+		m.statsOther = statsSide{} // Its counts predate this refresh.
+	}
 	m.rememberCollapsedSelection()
 	anchor := m.diffAnchor()
-	m.recordSnapshotActivity(result.Snapshot)
+	m.recordObservedSnapshot(result.Snapshot, manual)
 	m.snapshot, m.busy = result.Snapshot, false
-	m.clock = time.Now()
+	m.advanceClock(wallNow())
 	m.pruneActivity()
 	var age tea.Cmd
 	if m.search {
@@ -1146,14 +1255,21 @@ func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) 
 		m.watcher.UpdateResult(result, m.opts.Roots)
 	}
 	var rescan tea.Cmd
-	if m.pending {
+	if m.pending && !m.paused {
 		m.pending, m.busy = false, true
 		request := m.pendingRefresh
 		if request.Empty() {
 			request.Full = true
 		}
 		m.pendingRefresh = monitor.RefreshRequest{}
+		m.manualPending = false // This refresh covers any r pressed meanwhile.
 		rescan = m.refresh(request)
+	} else if m.paused && m.manualPending {
+		// r was pressed again while a manual refresh ran during a pause.
+		m.manualPending, m.pending, m.busy = false, false, true
+		request := m.pendingRefresh.Merge(monitor.RefreshRequest{Full: true})
+		m.pendingRefresh = monitor.RefreshRequest{}
+		rescan = m.refreshManually(request)
 	}
 	if !m.scopeSelected {
 		m.scope = "all"

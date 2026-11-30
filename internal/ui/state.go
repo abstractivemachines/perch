@@ -7,7 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // UI preferences are persistent application state, separate from repository
@@ -137,14 +144,150 @@ func saveUIState(path string, state uiState) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := writeSynced(f, data); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)
+}
+
+// uiStateMu serializes merges with the file across this process's saves.
+var uiStateMu sync.Mutex
+
+type uiStateSavedMsg struct{ err error }
+
+// uiStateWriter orders one dashboard's saves. Bubble Tea does not wait for
+// command goroutines at quit, so a save still running could land after the
+// quit-time flush and put an older value back on disk.
+type uiStateWriter struct {
+	mu      sync.Mutex
+	next    uint64  // sequence of the next queued save
+	floor   uint64  // queued saves numbered below this are stale
+	written uiState // what this dashboard last wrote
+	wrote   bool
+}
+
+func (m *model) uiStateWriter() *uiStateWriter {
+	if m.stateWriter == nil {
+		m.stateWriter = &uiStateWriter{}
+	}
+	return m.stateWriter
+}
+
+func (w *uiStateWriter) save(path string, sequence uint64, base, mine uiState) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if sequence < w.floor {
+		return nil
+	}
+	if err := mergeAndSaveUIState(path, base, mine); err != nil {
+		return err
+	}
+	w.written, w.wrote = mine, true
+	return nil
+}
+
+// queueUIStateSave writes changed preferences off the Update goroutine, one
+// save at a time; a change made during a save is written when it finishes.
+func (m *model) queueUIStateSave() tea.Cmd {
+	if m.statePath == "" || m.stateSaving || reflect.DeepEqual(m.uiState(), m.stateBase) {
+		return nil
+	}
+	w := m.uiStateWriter()
+	w.mu.Lock()
+	sequence := w.next
+	w.next++
+	w.mu.Unlock()
+	path, base, mine := m.statePath, m.stateBase, m.uiState()
+	m.stateSavingBase, m.stateBase, m.stateSaving = base, mine, true
+	return func() tea.Msg { return uiStateSavedMsg{w.save(path, sequence, base, mine)} }
+}
+
+func (m *model) uiStateSaved(err error) tea.Cmd {
+	m.stateSaving = false
+	if err != nil {
+		// Keep the unsaved changes in the next attempt, made on the next change
+		// rather than immediately: a read-only directory must not retry forever.
+		m.stateBase = m.stateSavingBase
+		m.stateError = "Saving UI settings: " + err.Error()
+		return nil
+	}
+	m.stateError = ""
+	return m.queueUIStateSave()
+}
+
+// flushUIState saves pending preferences synchronously, at quit. Saves still
+// queued become stale, and the flush applies everything changed since this
+// dashboard's last completed write.
+func (m *model) flushUIState() error {
+	if m.statePath == "" {
+		return nil
+	}
+	w := m.uiStateWriter()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.floor = w.next
+	base := m.stateBase
+	if m.stateSaving {
+		base = m.stateSavingBase
+	}
+	if w.wrote {
+		base = w.written
+	}
+	mine := m.uiState()
+	if !reflect.DeepEqual(mine, base) {
+		if err := mergeAndSaveUIState(m.statePath, base, mine); err != nil {
+			m.stateError = "Saving UI settings: " + err.Error()
+			return err
+		}
+		w.written, w.wrote = mine, true
+	}
+	m.stateBase, m.stateSavingBase, m.stateError = mine, mine, ""
+	m.stateSaving = false
+	return nil
+}
+
+// mergeAndSaveUIState applies this instance's changes since its last save
+// (base to mine) onto the file. Writing the whole state let a second dashboard
+// silently drop the first one's exclusions and manual Yours choices.
+func mergeAndSaveUIState(path string, base, mine uiState) error {
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
+	merged := mine
+	if theirs, err := loadUIState(path); err == nil {
+		merged = mergeUIState(theirs, base, mine)
+	}
+	return saveUIState(path, merged)
+}
+
+// mergeUIState takes each field this instance changed from mine and every
+// other field from theirs. Preference ID sets merge by additions and removals.
+func mergeUIState(theirs, base, mine uiState) uiState {
+	merged := theirs
+	out, before, after := reflect.ValueOf(&merged).Elem(), reflect.ValueOf(base), reflect.ValueOf(mine)
+	for i := range out.NumField() {
+		if ids, ok := after.Field(i).Interface().([]string); ok {
+			out.Field(i).Set(reflect.ValueOf(mergeIDs(out.Field(i).Interface().([]string), before.Field(i).Interface().([]string), ids)))
+		} else if !reflect.DeepEqual(before.Field(i).Interface(), after.Field(i).Interface()) {
+			out.Field(i).Set(after.Field(i))
+		}
+	}
+	merged.Version = 1
+	return merged
+}
+
+func mergeIDs(theirs, base, mine []string) []string {
+	set := preferenceSet(theirs)
+	for _, id := range mine {
+		if !slices.Contains(base, id) {
+			set[id] = true
+		}
+	}
+	for _, id := range base {
+		if !slices.Contains(mine, id) {
+			delete(set, id)
+		}
+	}
+	return preferenceIDs(set)
 }
 
 func (m model) uiState() uiState {
@@ -188,7 +331,28 @@ func (m *model) restoreUIState() {
 			}
 		}
 	}
+	m.stateBase = m.uiState()
+	if m.statePath != "" {
+		removeStaleTemporaries(filepath.Dir(m.statePath), ".ui-")
+	}
 	if err != nil && !os.IsNotExist(err) {
 		m.stateError = "UI settings: " + err.Error()
+	}
+}
+
+// removeStaleTemporaries deletes temporary files an interrupted save left in
+// directory, once they are older than any save in progress could be.
+func removeStaleTemporaries(directory string, prefixes ...string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(entry.Name(), prefix) }) {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= historyTempAge {
+			_ = os.Remove(filepath.Join(directory, entry.Name()))
+		}
 	}
 }

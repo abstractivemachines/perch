@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
 	"strings"
@@ -23,6 +24,9 @@ type preparedDiff struct {
 	lines []codeLine
 	hunks []diffHunk
 	plans [4]diffPlan
+	// Widest undecorated hunk gutter (labels and counts) in each width class,
+	// so the stream can size one gutter for every file without formatting.
+	gutterWide, gutterCompact int
 }
 
 // Parse and lex once in the asynchronous diff command, never on each animation
@@ -45,10 +49,14 @@ func prepareDiff(text, name string) *preparedDiff {
 		for shape := range p.plans {
 			p.plans[shape] = p.makePlan(shape&1 != 0, shape&2 == 0)
 		}
+		for _, hunk := range p.hunks {
+			p.gutterWide = max(p.gutterWide, ansi.StringWidth(hunk.gutter()), ansi.StringWidth(hunk.details(" ", "", diffGutterWidth)))
+			p.gutterCompact = max(p.gutterCompact, ansi.StringWidth(hunk.compactGutter()), ansi.StringWidth(hunk.details(" ", "", compactDiffGutterWidth)))
+		}
 	}()
 	inside := false
 	old, new := 0, 0
-	hash := sha256.New()
+	hash := hmac.New(sha256.New, fingerprintKey())
 	finishHunk := func() {
 		if inside {
 			copy(p.hunks[len(p.hunks)-1].fingerprint[:], hash.Sum(nil))

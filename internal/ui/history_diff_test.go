@@ -135,6 +135,10 @@ func TestHistoryPreviewStaleLoadsAndClose(t *testing.T) {
 	m := historyDiffFixture(t)
 	first := selectHistoryPreviewFile(t, &m, "working.txt", false)
 	second := selectHistoryPreviewFile(t, &m, "staged.txt", true)
+	if first == nil || second == nil {
+		// Calling a nil command panicked and aborted the rest of the package.
+		t.Fatal("history selection did not request a diff")
+	}
 	stale := first().(historyDiffMsg)
 	finishHistoryDiff(t, &m, second)
 	next, _ := m.Update(stale)

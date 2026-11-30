@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -100,6 +101,9 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		}
 		if err := ui.Run(ctx, ui.Options{Paths: repos, Roots: roots, Interval: *interval, Workers: *workers, Offline: *offline}); err != nil {
 			fmt.Fprintln(errOut, err)
+			if errors.Is(err, ui.ErrNotSaved) {
+				return 0
+			}
 			return 1
 		}
 		return 0
@@ -142,6 +146,10 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 			snapshot.Warnings = append(snapshot.Warnings, watchWarning)
 		}
 		if ctx.Err() != nil {
+			// An interrupted one-shot scan is partial; watch ends normally on a signal.
+			if command == "status" {
+				return 1
+			}
 			return 0
 		}
 		var err error

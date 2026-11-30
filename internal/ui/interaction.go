@@ -14,7 +14,24 @@ type statsMsg struct {
 	err        error
 }
 
-func (m *model) loadStats() tea.Cmd {
+// statsSide holds line counts for one comparison side of a worktree.
+type statsSide struct {
+	path   string
+	staged bool
+	stats  map[string]monitor.FileStat
+}
+
+// loadStats reads the current side's line counts; the worktree's data changed
+// or the reader asked for it.
+func (m *model) loadStats() tea.Cmd { return m.requestStats(false) }
+
+// selectStats follows a selection that may cross between staged and working
+// files. The side last shown stays available, so moving back and forth reuses
+// both sides' counts instead of clearing them and starting a subprocess at
+// every crossing.
+func (m *model) selectStats() tea.Cmd { return m.requestStats(true) }
+
+func (m *model) requestStats(reuse bool) tea.Cmd {
 	if m.cancelStats != nil {
 		m.cancelStats()
 		m.cancelStats = nil
@@ -22,14 +39,26 @@ func (m *model) loadStats() tea.Cmd {
 	m.statsGeneration++
 	w := m.current()
 	if w == nil || m.inventoryOnly() || w.Bare || w.Missing || w.Status == nil || m.snapshot.Cached {
-		m.stats, m.statsPath, m.statsError = nil, "", ""
+		m.stats, m.statsPath, m.statsError, m.statsOther = nil, "", "", statsSide{}
 		return nil
 	}
 	path, staged, generation := w.Path, m.staged, m.statsGeneration
-	if m.statsPath != path || m.statsStaged != staged {
+	reused := false
+	switch {
+	case m.statsPath == path && m.statsStaged != staged:
+		left := statsSide{m.statsPath, m.statsStaged, m.stats}
 		m.stats = nil
+		if m.statsOther.path == path && m.statsOther.staged == staged && m.statsOther.stats != nil {
+			m.stats, reused = m.statsOther.stats, true
+		}
+		m.statsOther = left
+	case m.statsPath != path:
+		m.stats, m.statsOther = nil, statsSide{}
 	}
 	m.statsPath, m.statsStaged, m.statsError = path, staged, ""
+	if reuse && reused {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancelStats = cancel
 	return func() tea.Msg {
@@ -315,7 +344,9 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			return nil
 		}
 		for i := 1; i < 3; i++ {
-			if p[i].w > 0 && e.X >= p[i].x-2 && e.X <= p[i].x-1 && e.Y >= 4 && e.Y <= p[i].y+p[i].h {
+			// A pane at the left edge (the file pane in the narrow layout) has no
+			// divider; its column 0 belongs to the pane, not a resize handle.
+			if p[i].w > 0 && p[i].x > 1 && e.X >= p[i].x-2 && e.X <= p[i].x-1 && e.Y >= 4 && e.Y <= p[i].y+p[i].h {
 				if m.stacked && i == 2 {
 					continue
 				}
@@ -349,7 +380,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				m.navTop = max(0, min(start+step, max(0, len(entries)-r.h)))
 				m.navManual = true
 			case 1:
-				entries := m.fileEntries(r.w)
+				entries := m.fileEntryLayout()
 				start := listStart(entries, m.file, r.h, m.fileTop, m.fileManual)
 				m.fileTop = max(0, min(start+step, max(0, len(entries)-r.h)))
 				m.fileManual = true
@@ -366,7 +397,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			entries := m.navigationLines()
 			index, top, manual := m.worktree, m.navTop, m.navManual
 			if i == 1 {
-				entries = m.fileEntries(r.w)
+				entries = m.fileEntryLayout()
 				index, top, manual = m.file, m.fileTop, m.fileManual
 			}
 			n := listStart(entries, index, r.h, top, manual) + e.Y - r.y
@@ -382,10 +413,13 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 					_, cmd := m.polishKey("z")
 					return cmd
 				}
-				if m.worktree != entry.index {
-					m.worktree = entry.index
-					m.file, m.fileTop, m.fileManual = 0, 0, false
+				if m.worktree == entry.index {
+					// Clicking the selected worktree only focuses its pane; picking it
+					// again jumped the diff back to the top of the current file.
+					return nil
 				}
+				m.worktree = entry.index
+				m.file, m.fileTop, m.fileManual = 0, 0, false
 			} else {
 				m.file = entry.index
 			}
@@ -399,9 +433,19 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 			at := start + e.Y - r.y - len(pinned)
 			if at >= 0 && at < len(rows) && rows[at].fold {
-				anchor := m.diffAnchor()
+				// Expand the clicked fold in place: keep its first hidden line at
+				// the clicked screen row rather than anchoring the viewport's top.
+				var anchor streamAnchor
+				clicked := 0
+				if len(m.stream) > 0 {
+					clicked = m.sectionStart(rows[at].fileIndex) + rows[at].sourceRow
+					anchor = m.anchorAt(clicked)
+				}
 				m.unfold = true
-				m.restoreDiffAnchor(anchor)
+				if row, ok := m.anchorRow(anchor); ok {
+					m.scroll = max(0, row-(clicked-m.scroll))
+					m.anchorPlaced = true // Not the viewport-top anchor Update would restore.
+				}
 				m.clampDiffScroll()
 			}
 		}

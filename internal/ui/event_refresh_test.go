@@ -75,8 +75,14 @@ func TestManualAndTimedReconciliationSurviveBusyScopedRefresh(t *testing.T) {
 		}
 		m.paused = true
 		next, _ = m.Update(message)
-		if next.(model).pendingRefresh.Full {
-			t.Fatal("paused refresh started reconciliation")
+		paused := next.(model)
+		if _, manual := message.(tea.KeyPressMsg); manual {
+			// Space pauses automatic refresh; r still asks for one.
+			if !paused.pendingRefresh.Full || !paused.manualPending {
+				t.Fatal("r while paused and busy did not queue a manual refresh")
+			}
+		} else if paused.pendingRefresh.Full {
+			t.Fatal("paused timer started reconciliation")
 		}
 	}
 }

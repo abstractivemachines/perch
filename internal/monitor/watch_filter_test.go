@@ -29,9 +29,11 @@ func waitRefresh(t *testing.T, events <-chan Notice) {
 	}
 }
 
+// expectIdle waits past the longest debounce (150 ms, reset for up to 600 ms
+// after the first event), so a late notice cannot slip past the check.
 func expectIdle(t *testing.T, events <-chan Notice) {
 	t.Helper()
-	timer := time.NewTimer(350 * time.Millisecond)
+	timer := time.NewTimer(900 * time.Millisecond)
 	defer timer.Stop()
 	for {
 		select {
