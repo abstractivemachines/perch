@@ -1,0 +1,229 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func activityModel() model {
+	m := combinedRepositoryModel()
+	m.snapshot.SchemaVersion = 1
+	m.snapshot.Repositories[0].CommonDir = "/src/team/project/.git"
+	return m
+}
+
+func copyActivitySnapshot(s monitor.Snapshot) monitor.Snapshot {
+	s.Repositories = slices.Clone(s.Repositories)
+	for i := range s.Repositories {
+		r := &s.Repositories[i]
+		r.Branches, r.Config, r.Worktrees = slices.Clone(r.Branches), slices.Clone(r.Config), slices.Clone(r.Worktrees)
+		for j := range r.Worktrees {
+			w := &r.Worktrees[j]
+			w.Config = slices.Clone(w.Config)
+			if w.Status != nil {
+				status := *w.Status
+				status.Changes = slices.Clone(status.Changes)
+				w.Status = &status
+			}
+		}
+	}
+	return s
+}
+
+func TestActivityGuttersRollUpLinkedTreesAndDirectoriesWithoutMovingRows(t *testing.T) {
+	m := activityModel()
+	m.snapshot.Repositories[0].Worktrees[1].Status.Changes[0].Path = "src/main.go"
+	before := m.navigationLines()
+	m.recordActivity([]string{"/worktrees/topic/src/main.go"})
+	entries := m.navigationLines()
+	if []rune(ansi.Strip(entries[0].text))[1] != '●' || []rune(ansi.Strip(entries[1].text))[5] != '●' {
+		t.Fatal("linked activity missing from child/header gutter")
+	}
+	for i := range entries {
+		icon := repoIcon
+		if i == 1 {
+			icon = worktreeIcon
+		}
+		left, _, _ := strings.Cut(ansi.Strip(before[i].text), icon)
+		right, _, _ := strings.Cut(ansi.Strip(entries[i].text), icon)
+		if ansi.StringWidth(left) != ansi.StringWidth(right) {
+			t.Fatal("activity shifted worktree icon or indentation")
+		}
+	}
+	m.collapsed = map[string]bool{repoKey(m.snapshot.Repositories[0]): true}
+	m.rebuildRows()
+	if lines := m.navigationLines(); len(lines) != 1 || []rune(ansi.Strip(lines[0].text))[1] != '●' {
+		t.Fatal("collapsed header hid linked activity")
+	}
+	m.collapsed = nil
+	m.rebuildRows()
+	m.worktree = 1
+	for width := 18; width <= 80; width++ {
+		files := m.fileEntries(width)
+		if len(files) != 2 || []rune(ansi.Strip(files[0].text))[1] != '●' || []rune(ansi.Strip(files[1].text))[5] != '●' {
+			t.Fatal("file activity missing from file/directory gutter")
+		}
+		for _, line := range files {
+			if ansi.StringWidth(line.text) > width {
+				t.Fatal("activity overflowed file pane")
+			}
+		}
+		if strings.Count(files[1].text, reset) != 1 || !strings.HasPrefix(files[1].text, selected) {
+			t.Fatal("marker color interrupted selection highlight")
+		}
+	}
+	m.focus = 1
+	if !strings.Contains(ansi.Strip(m.View().Content), "activity 0s ago") {
+		t.Fatal("selected file lacks activity age")
+	}
+}
+
+func TestActivityFadesWithoutScanningOrReorderingAndStopsTicking(t *testing.T) {
+	m := activityModel()
+	m.recordActivity([]string{"/worktrees/topic/linked.txt"})
+	start, rows := m.clock, slices.Clone(m.rows)
+	m.ageRunning = true
+	for _, tc := range []struct {
+		age   time.Duration
+		glyph string
+	}{{0, "●"}, {9 * time.Second, "●"}, {10 * time.Second, "◐"}, {59 * time.Second, "◐"}, {time.Minute, "○"}, {5 * time.Minute, " "}} {
+		next, cmd := m.Update(ageMsg(start.Add(tc.age)))
+		m = next.(model)
+		if m.activityGlyph(start) != tc.glyph || !slices.Equal(rows, m.rows) || m.busy {
+			t.Fatal("age changed data/sort or used wrong recency threshold")
+		}
+		if tc.age < activityWindow && cmd == nil {
+			t.Fatal("marker stopped aging early")
+		}
+		if tc.age == activityWindow && (cmd != nil || m.ageRunning || m.activityLabel("/worktrees/topic") != "") {
+			t.Fatal("idle markers kept clock running")
+		}
+		if ansi.StringWidth(m.activityMarker(start, false, reset)) != 1 {
+			t.Fatal("marker changed gutter width")
+		}
+	}
+}
+
+func TestActivityBaselineAndMetadataBookkeepingStayQuiet(t *testing.T) {
+	m := activityModel()
+	next := copyActivitySnapshot(m.snapshot)
+	next.Repositories[0].Worktrees[0].UpdatedAt = time.Now()
+	m.recordSnapshotActivity(next)
+	m.recordActivity([]string{"/src/team/project/.git/index.lock", "/src/team/project/.git/HEAD", "/unrelated/file"})
+	if len(m.activity) != 0 {
+		t.Fatal("timestamp, scan or bookkeeping created activity")
+	}
+	for _, cached := range []bool{false, true} {
+		m = activityModel()
+		m.snapshot.Cached = cached
+		if !cached {
+			m.snapshot = monitor.Snapshot{}
+		}
+		m.recordSnapshotActivity(next)
+		if len(m.activity) != 0 {
+			t.Fatal("startup/cached inventory marked existing changes as new activity")
+		}
+	}
+	m = activityModel()
+	m.paused = true
+	m.recordActivity([]string{"/src/team/project/main.txt"})
+	next.Repositories[0].Worktrees[0].Head = "new"
+	m.recordSnapshotActivity(next)
+	if len(m.activity) != 0 {
+		t.Fatal("paused observations changed activity")
+	}
+}
+
+func TestGitObservationsMarkStagingCommitsAndNewWorktrees(t *testing.T) {
+	m := activityModel()
+	next := copyActivitySnapshot(m.snapshot)
+	next.Repositories[0].Worktrees[0].Status.Changes[0].Index = "M"
+	next.Repositories[0].Worktrees[0].Status.Changes[0].Worktree = "."
+	m.recordSnapshotActivity(next)
+	if m.activityGlyph(m.activity["/src/team/project/main.txt"]) != "●" || m.snapshot.Repositories[0].Worktrees[0].Status.Changes[0].Index != "." {
+		t.Fatal("staging activity missing or previous snapshot mutated")
+	}
+	m.snapshot = next
+	next = copyActivitySnapshot(m.snapshot)
+	next.Repositories[0].Worktrees[0].Head = "committed"
+	next.Repositories[0].Worktrees[0].Status = &monitor.Status{}
+	m.recordSnapshotActivity(next)
+	if m.activityGlyph(m.activity["/src/team/project"]) != "●" {
+		t.Fatal("commit/clean transition did not mark checkout")
+	}
+	m.snapshot = next
+	next = copyActivitySnapshot(m.snapshot)
+	next.Repositories[0].Worktrees = append(next.Repositories[0].Worktrees, monitor.Worktree{Path: "/elsewhere/new", Kind: "linked"})
+	updated, cmd := m.Update(refreshMsg{result: monitor.RefreshResult{Snapshot: next}})
+	m = updated.(model)
+	if m.activityGlyph(m.activity["/elsewhere/new"]) != "●" || !m.ageRunning || cmd == nil {
+		t.Fatal("new checkout did not start activity aging")
+	}
+	cancelModel(m)
+	m.activity = nil
+	next = copyActivitySnapshot(m.snapshot)
+	next.Repositories[0].Branches = []monitor.Branch{{Name: "new-branch", Head: "committed"}}
+	m.recordSnapshotActivity(next)
+	if m.activityGlyph(m.activity[repoKey(next.Repositories[0])]) != "●" {
+		t.Fatal("branch inventory activity missing from repository")
+	}
+}
+
+func TestActivityHonorsPassiveRepositoriesAndVisibleFileFilter(t *testing.T) {
+	m := activityModel()
+	m.snapshot.Repositories[0].Worktrees[0].Status.Changes = []monitor.Change{{Path: "src/staged.go", Index: "M", Worktree: "."}, {Path: "src/unstaged.go", Index: ".", Worktree: "M"}}
+	m.recordActivity([]string{"/src/team/project/src/unstaged.go"})
+	m.filter = "staged"
+	if strings.Contains(ansi.Strip(m.fileEntries(80)[0].text), "●") {
+		t.Fatal("directory marker included a file hidden by the filter")
+	}
+	m.snapshot.Repositories[0].InventoryOnly = true
+	m.recordActivity([]string{"/src/team/project/src/staged.go"})
+	if !m.repositoryActivity(m.snapshot.Repositories[0]).IsZero() || !m.activity["/src/team/project/src/staged.go"].IsZero() {
+		t.Fatal("Other repository gained live activity")
+	}
+	for _, line := range m.navigationLines() {
+		if strings.Contains(ansi.Strip(line.text), "●") {
+			t.Fatal("passive worktree showed live marker")
+		}
+	}
+}
+
+func TestActivityResolvesSourceAliasesAndBoundsBurstStorage(t *testing.T) {
+	root := t.TempDir()
+	real, alias := filepath.Join(root, "real"), filepath.Join(root, "alias")
+	if err := os.Mkdir(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	m := testModel()
+	m.snapshot.Repositories[0].Worktrees[0].Path = alias
+	m.recordActivity([]string{filepath.Join(real, "nested", "file.txt")})
+	if m.activity[filepath.Join(alias, "nested", "file.txt")].IsZero() || m.activity[alias].IsZero() {
+		t.Fatal("real event path did not map to displayed checkout")
+	}
+	paths := map[string]bool{alias: true}
+	for i := 0; i < activityLimit+300; i++ {
+		paths[filepath.Join(alias, fmt.Sprintf("file-%05d", i))] = true
+	}
+	before := m.activity
+	m.mergeActivity(paths)
+	if len(m.activity) > activityLimit || m.activity[alias].IsZero() || len(before) != 3 {
+		t.Fatal("burst exceeded budget, dropped summary, or mutated previous state")
+	}
+	newest := filepath.Join(alias, "zz-newest")
+	m.recordActivity([]string{newest})
+	if m.activity[newest].IsZero() {
+		t.Fatal("full budget stopped recording new activity")
+	}
+}

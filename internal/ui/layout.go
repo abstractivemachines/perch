@@ -1,0 +1,367 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type pane struct{ x, y, w, h int }
+
+func percent(n, fallback int) int {
+	if n == 0 {
+		return fallback
+	}
+	return n
+}
+func (m model) geometry() [3]pane {
+	nav, diff := m.paneHeights()
+	var p [3]pane
+	if m.full {
+		p[2] = pane{1, 5, max(1, m.width-2), diff}
+		return p
+	}
+	if m.stacked {
+		w := max(18, min(m.width-21, (m.width-3)*percent(m.worktreePercent, 50)/100))
+		p[0], p[1], p[2] = pane{1, 5, w, nav}, pane{w + 3, 5, m.width - w - 4, nav}, pane{1, nav + 7, m.width - 2, diff}
+	} else if m.width < 110 {
+		w := max(18, min(m.width-26, m.width*percent(m.worktreePercent, 34)/100))
+		side := 1
+		if m.focus == 0 {
+			side = 0
+		}
+		p[side], p[2] = pane{1, 5, w, nav}, pane{w + 3, 5, m.width - w - 4, diff}
+	} else {
+		w := max(20, min(m.width-48, m.width*percent(m.worktreePercent, 24)/100))
+		f := max(20, min(m.width-w-28, m.width*percent(m.filePercent, 24)/100))
+		p = [3]pane{{1, 5, w, nav}, {w + 3, 5, f, nav}, {w + f + 5, 5, m.width - w - f - 6, diff}}
+	}
+	return p
+}
+
+func (m model) dashboardLines() []string {
+	p := m.geometry()
+	titles := [3]string{fmt.Sprintf("1 WORKTREES %d/%d ↑↓", min(m.worktree+1, len(m.rows)), len(m.rows)), fmt.Sprintf("2 FILES %d · index/worktree", len(m.changes())), m.diffTitle()}
+	content := [3][]string{m.worktreeLines(p[0].h), m.fileLines(p[1].h, p[1].w), m.diffLines(p[2].h)}
+	var result []string
+	for y := 4; y <= m.height-3; y++ {
+		line, x := "", 0
+		for i, r := range p {
+			if r.w == 0 || y < r.y-1 || y > r.y+r.h {
+				continue
+			}
+			if r.x-1 > x {
+				line += strings.Repeat(" ", r.x-1-x)
+			}
+			border := muted
+			if m.focus == i {
+				border = cyan
+			}
+			if y == r.y-1 {
+				line += border + "╭" + reset + m.title(fit(titles[i], r.w), i)
+			} else if y == r.y+r.h {
+				line += border + "╰" + strings.Repeat("─", r.w) + reset
+			} else {
+				line += border + "│" + reset + fit(lineAt(content[i], y-r.y), r.w)
+			}
+			x = r.x + r.w
+		}
+		result = append(result, fit(line, m.width))
+	}
+	return result
+}
+
+func (m model) diffTitle() string { return controlText(m.diffTitleControls(), " · ") }
+
+func (m model) diffTitleControls() []uiControl {
+	mode := "unstaged"
+	if m.staged {
+		mode = "staged"
+	}
+	name := ""
+	if cs := m.changes(); m.file >= 0 && m.file < len(cs) {
+		name = fileTypeIcon(cs[m.file].Path).glyph + " " + safe(cs[m.file].Path)
+		if cs[m.file].Kind == "untracked" {
+			mode = "untracked"
+		}
+	}
+	layout := "unified"
+	if m.split && m.diffWidth() >= 78 {
+		layout = "split"
+	}
+	return []uiControl{{"3 DIFF", "key:3"}, {name, ""}, {mode, "key:s"}, {layout, "key:v"}}
+}
+
+func shortPath(path string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, e := filepath.Rel(home, path); e == nil && filepath.IsLocal(rel) {
+			path = filepath.Join("~", rel)
+		}
+	}
+	return safe(path)
+}
+func repoKey(repo monitor.Repository) string {
+	if repo.CommonDir != "" {
+		return repo.CommonDir
+	}
+	return repo.Path
+}
+func worktreeKind(repo monitor.Repository, index int) string {
+	w := repo.Worktrees[index]
+	if w.Bare {
+		return "bare"
+	}
+	if w.Kind != "" {
+		return w.Kind
+	}
+	if index == 0 {
+		return "main"
+	}
+	return "linked"
+}
+func (m model) linkedCounts() (visible, total int) {
+	for _, r := range m.snapshot.Repositories {
+		for i := range r.Worktrees {
+			if worktreeKind(r, i) == "linked" {
+				total++
+			}
+		}
+	}
+	for _, r := range m.rows {
+		if worktreeKind(m.snapshot.Repositories[r.repo], r.tree) == "linked" {
+			visible++
+		}
+	}
+	return
+}
+
+type listLine struct {
+	text        string
+	index       int
+	group       bool
+	contextOnly bool
+}
+
+func (m model) visiblePageEntries(paneIndex, height int) int {
+	entries, index, top, manual := m.navigationLines(), m.worktree, m.navTop, m.navManual
+	if paneIndex == 1 {
+		entries, index, top, manual = m.fileEntries(m.geometry()[1].w), m.file, m.fileTop, m.fileManual
+	}
+	start := listStart(entries, index, height, top, manual)
+	seen := map[int]bool{}
+	for i := start; i < min(len(entries), start+height); i++ {
+		seen[entries[i].index] = true
+	}
+	return max(1, len(seen))
+}
+
+func (m model) navigationLines() []listLine {
+	var lines []listLine
+	width := m.geometry()[0].w
+	previous := -1
+	for i, r := range m.rows {
+		repo := m.snapshot.Repositories[r.repo]
+		collapsed := m.collapsed[repoKey(repo)]
+		primary := worktreeKind(repo, r.tree) != "linked"
+		if previous != r.repo {
+			linked := 0
+			for j := range repo.Worktrees {
+				if worktreeKind(repo, j) == "linked" {
+					linked++
+				}
+			}
+			// A filtered-out main checkout leaves a contextual heading, never a
+			// selectable hidden worktree. Collapsed headers describe the retained
+			// representative, which may itself be a linked worktree.
+			index := -1
+			if primary || collapsed {
+				index = r.tree
+			}
+			text := m.repositoryHeading(repo, index, linked, width, collapsed, index >= 0 && i == m.worktree)
+			lines = append(lines, listLine{text: text, index: i, group: true, contextOnly: index < 0})
+			previous = r.repo
+		}
+		if collapsed || primary {
+			continue
+		}
+		prefix := "      "
+		if i == m.worktree {
+			prefix = "    " + selectionMark + " "
+		}
+		at := time.Time{}
+		if !repo.InventoryOnly {
+			at = m.activity[repo.Worktrees[r.tree].Path]
+		}
+		prefix = strings.TrimSuffix(prefix, " ") + m.activityMarker(at, i == m.worktree, reset)
+		text := prefix + worktreeIcon + " " + m.worktreeDescription(repo, r.tree, max(0, width-8), false)
+		if i == m.worktree {
+			text = selected + text + reset
+		}
+		lines = append(lines, listLine{text: text, index: i})
+	}
+	return lines
+}
+func listStart(lines []listLine, index, height, top int, manual bool) int {
+	if manual {
+		return max(0, min(top, max(0, len(lines)-height)))
+	}
+	position := 0
+	for i, line := range lines {
+		if line.index == index {
+			position = i
+		}
+	}
+	return max(0, position-max(1, height)+1)
+}
+func (m model) worktreeLines(height int) []string {
+	entries := m.navigationLines()
+	if len(entries) == 0 {
+		return []string{muted + "No matches · a resets all filters" + reset}
+	}
+	start := listStart(entries, m.worktree, height, m.navTop, m.navManual)
+	var lines []string
+	for _, e := range entries[start:] {
+		lines = append(lines, e.text)
+	}
+	return lines
+}
+
+func tail(s string, width int) string {
+	if width < 1 {
+		return ""
+	}
+	n := ansi.StringWidth(s)
+	if n > width {
+		return ansi.Truncate("…"+ansi.Cut(s, n-width+1, n), width, "")
+	}
+	return s
+}
+func (m model) fileEntries(width int) []listLine {
+	var lines []listLine
+	dir := ""
+	changes := m.changes()
+	directories := map[string]time.Time{}
+	if w := m.current(); w != nil && !m.inventoryOnly() {
+		for _, c := range changes {
+			at := m.activity[filepath.Join(w.Path, c.Path)]
+			if at.After(directories[filepath.Dir(c.Path)]) {
+				directories[filepath.Dir(c.Path)] = at
+			}
+		}
+	}
+	for i, c := range changes {
+		next := filepath.Dir(c.Path)
+		if next != dir && next != "." {
+			at := directories[next]
+			lines = append(lines, listLine{text: muted + " " + m.activityMarker(at, false, muted) + folderIcon + " " + tail(safe(next)+"/", max(1, width-4)) + reset, index: i, group: true})
+		}
+		dir = next
+		prefix := " "
+		if i == m.file {
+			prefix = selectionMark
+		}
+		if next != "." {
+			prefix = "    " + prefix
+		}
+		name := safe(filepath.Base(c.Path))
+		if c.Original != "" {
+			name = safe(c.Original) + " → " + name
+		}
+		counts := ""
+		if st, ok := m.stats[c.Path]; ok && m.current() != nil && m.statsPath == m.current().Path && m.statsStaged == m.staged {
+			if st.Binary {
+				counts = " binary"
+			} else {
+				counts = fmt.Sprintf(" +%d −%d", st.Added, st.Deleted)
+			}
+		}
+		if c.Kind == "untracked" && i == m.file && !m.diffBusy && !m.diff.Truncated && m.diffError == "" && m.diff.Text != "" {
+			if m.diff.Binary {
+				counts = " binary"
+			} else {
+				counts = fmt.Sprintf(" +%d", m.diff.AddedLines)
+			}
+		}
+		marker := " "
+		if w := m.current(); w != nil && !m.inventoryOnly() {
+			marker = m.activityMarker(m.activity[filepath.Join(w.Path, c.Path)], i == m.file, reset)
+		}
+		icon := fileTypeIcon(c.Path)
+		fileGlyph := icon.glyph
+		if i != m.file {
+			fileGlyph = icon.color + fileGlyph + reset
+		}
+		lead := prefix + marker + fileStatusGlyphs(c) + " " + fileGlyph + " "
+		remaining := max(0, width-ansi.StringWidth(lead))
+		if remaining-ansi.StringWidth(counts) < min(12, ansi.StringWidth(name)) {
+			counts = ""
+		}
+		text := lead + tail(name, max(0, remaining-ansi.StringWidth(counts))) + counts
+		if i == m.file {
+			text = selected + text + reset
+		}
+		lines = append(lines, listLine{text: text, index: i})
+	}
+	return lines
+}
+func (m model) fileLines(height, width int) []string {
+	if m.snapshot.Cached {
+		return []string{muted + "Live changes loading…" + reset}
+	}
+	if m.inventoryOnly() {
+		return []string{muted + "Other repository · inventory only" + reset, muted + "Use --repo to monitor files" + reset}
+	}
+	entries := m.fileEntries(width)
+	if len(entries) == 0 {
+		return []string{muted + "No matching changes" + reset}
+	}
+	start := listStart(entries, m.file, height, m.fileTop, m.fileManual)
+	var lines []string
+	for _, e := range entries[start:] {
+		lines = append(lines, e.text)
+	}
+	return lines
+}
+func (m model) diffLines(height int) []string {
+	if m.snapshot.Cached {
+		return []string{muted + "Cached inventory; verifying live Git state…" + reset}
+	}
+	if m.inventoryOnly() {
+		return []string{muted + "Other repositories are not monitored for file changes." + reset, muted + "Select this repository with --repo to enable monitoring." + reset}
+	}
+	if m.diffError != "" {
+		return []string{red + safe(m.diffError) + reset}
+	}
+	if m.diff.Text == "" {
+		if m.diffBusy {
+			return []string{muted + "Loading diff…" + reset}
+		}
+		if len(m.changes()) == 0 {
+			return []string{muted + "Changes will appear here as files are edited." + reset}
+		}
+		return []string{muted + "No changes in this view. Press s to toggle staged." + reset}
+	}
+	rows := m.renderRows()
+	start := min(m.scroll, max(0, len(rows)-1))
+	var lines []string
+	if height >= 2 {
+		header := "n/p hunks · e context"
+		for i := 0; i <= start && i < len(rows); i++ {
+			if rows[i].hunk {
+				header = rows[i].unified
+			}
+		}
+		lines = append(lines, cyan+header+reset)
+	}
+	for i := start; i < len(rows) && len(lines) < height; i++ {
+		lines = append(lines, renderDiffRow(rows[i], m.diffWidth()))
+	}
+	return lines
+}
+
+func (m model) footer() string { return " " + controlText(m.footerControls(), " · ") }
