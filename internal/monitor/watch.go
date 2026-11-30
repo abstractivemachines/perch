@@ -267,6 +267,12 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 	}
 	wanted := rules.directories
 	var firstError error
+	// Each worktree's Git ignore rules: ignored directories are skipped by the
+	// source walk below, and ignored files' events are dropped.
+	ignored := ignoredInSnapshot(set.snapshot)
+	for path := range ignored {
+		rules.excluded[path] = true
+	}
 	budget, spent := watchDescriptorBudget(), 0
 	if override := descriptorBudgetOverride.Load(); override > 0 {
 		budget = int(override)
@@ -401,12 +407,19 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 							metadataRoots[path] = err == nil
 						}
 					}
+					// A worktree inside a bare repository's directory is walked
+					// as metadata; its ignored directories are skipped all the same.
+					if ignored[path] {
+						return filepath.SkipDir
+					}
 					// Reflogs only accompany ref updates, which are watched directly.
 					if (d.Name() == "objects" || d.Name() == "lfs" || d.Name() == "logs") && metadataRoots[filepath.Dir(path)] {
 						rules.excluded[path] = true
 						return filepath.SkipDir
 					}
-				} else if SkipDirectory(d.Name()) || d.Name() == ".git" || (discovery && (skipDiscoveryDirectory(path) || lockDirectory(path))) {
+				} else if SkipDirectory(d.Name()) || d.Name() == ".git" || (discovery && (skipDiscoveryDirectory(path) || lockDirectory(path))) || (!discovery && ignored[path]) {
+					// Only source walks honor Git ignore rules: a dotfiles worktree
+					// at $HOME that ignores "*" must not hide new repositories.
 					if d.Name() != ".git" {
 						rules.excluded[path] = true
 					}
@@ -573,6 +586,13 @@ func updateWatches(ctx context.Context, watcher *fsnotify.Watcher, set watchSet)
 		}
 	}
 	for _, path := range set.discoveryPaths {
+		// A new directory in a repository near a search root (cdk.out in
+		// ~/src/app, say) is also a discovery candidate; once its worktree's
+		// status reports it ignored, it gets no watch from either side.
+		if resolved := resolvedPath(path); ignored[resolved] {
+			rules.excluded[resolved] = true
+			continue
+		}
 		walk(path, true, false)
 	}
 	if set.snapshot.watchAccountConfig {

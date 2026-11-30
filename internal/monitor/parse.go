@@ -95,7 +95,13 @@ func parseStatus(data []byte) (*Status, error) {
 				}
 				c.Original, c.Kind = records[i], "rename"
 			}
-		case '#', '!':
+		case '!':
+			// A path matching an ignore pattern; a matched directory ends in "/".
+			if strings.HasPrefix(record, "! ") && len(s.ignored) < ignoredLimit {
+				s.ignored = append(s.ignored, record[2:])
+			}
+			continue
+		case '#':
 			continue
 		default:
 			return nil, fmt.Errorf("unsupported status record")

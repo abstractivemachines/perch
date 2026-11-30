@@ -231,8 +231,14 @@ func RefreshIncremental(ctx context.Context, previous Snapshot, request RefreshR
 		wg.Go(func() {
 			for j := range jobs {
 				w := &s.Repositories[j.repo].Worktrees[j.tree]
+				before := ignoredSignature(*w)
 				inspectWorktree(ctx, w, false)
 				mu.Lock()
+				// A .gitignore edit, git add -f or a checkout changes what
+				// source watching skips.
+				if ignoredSignature(*w) != before {
+					result.UpdateWatches = true
+				}
 				// A HEAD switch racing a source event requires fresh inventory.
 				if w.Error != "" {
 					repos[s.Repositories[j.repo].Path] = true
@@ -387,7 +393,7 @@ func watchInputs(repo Repository) string {
 	}
 	config(repo.Config)
 	for _, w := range repo.Worktrees {
-		fmt.Fprintf(&b, "%q %t %t\n", w.Path, w.Bare, w.Missing)
+		fmt.Fprintf(&b, "%q %t %t %q\n", w.Path, w.Bare, w.Missing, ignoredSignature(w))
 		config(w.Config)
 	}
 	return b.String()

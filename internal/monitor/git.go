@@ -143,7 +143,9 @@ func gitRecords(ctx context.Context, path string, each func(string) error, args 
 			stop = fmt.Errorf("git %s: record exceeds 64 KiB", args[0])
 			break
 		}
-		if text := strings.TrimSuffix(string(record), "\x00"); text != "" {
+		// An unterminated final record was cut off (Git killed by a timeout,
+		// say); a path prefix could name a different, real path.
+		if text, terminated := strings.CutSuffix(string(record), "\x00"); terminated && text != "" {
 			stop = each(text)
 		}
 		if readErr != nil {
@@ -487,13 +489,16 @@ func inspectInventory(ctx context.Context, w *Worktree) {
 }
 
 // readStatus omits ahead/behind counts, which nothing reads and which walk
-// history for a branch far from its upstream. If listing every untracked file
+// history for a branch far from its upstream. It also lists paths that match
+// an ignore pattern (--ignored=matching), which decide what source watching
+// skips; Git does not descend into a matched directory, so this costs nothing
+// measurable even beside node_modules. If listing every untracked file
 // exceeds the status output limit (an unignored node_modules or build tree),
 // untracked directories are collapsed to single "dir/" entries instead.
 func readStatus(ctx context.Context, path string) ([]byte, error) {
 	// Status gets four times the usual headroom: tracked changes cannot be
 	// collapsed, and a mass rename can list hundreds of thousands of paths.
-	args := []string{"status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--ignore-submodules=none"}
+	args := []string{"status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"}
 	data, _, err := gitLimited(ctx, path, 4*outputLimit(), false, args...)
 	if errors.Is(err, errOutputLimit) {
 		args[slices.Index(args, "--untracked-files=all")] = "--untracked-files=normal"

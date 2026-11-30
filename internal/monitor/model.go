@@ -63,6 +63,9 @@ type Status struct {
 	Untracked int      `json:"untracked"`
 	Conflicts int      `json:"conflicts"`
 	Changes   []Change `json:"changes"`
+	// ignored lists paths matching the worktree's Git ignore rules, relative
+	// to it, for source watching. It is not part of the JSON output.
+	ignored []string
 }
 
 type Change struct {
