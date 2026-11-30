@@ -18,8 +18,15 @@ type Ownership struct {
 }
 
 func remoteNamespace(raw string) (host, owner string) {
+	host, owner, _ = remoteRepository(raw)
+	return host, owner
+}
+
+// remoteRepository splits a remote URL into its lowercase host, owner
+// namespace and repository name (without a trailing .git).
+func remoteRepository(raw string) (host, owner, name string) {
 	if strings.HasPrefix(raw, "[value hidden]") {
-		return "", ""
+		return "", "", ""
 	}
 	if !strings.Contains(raw, "://") {
 		if at := strings.Index(raw, "@"); at >= 0 {
@@ -28,21 +35,31 @@ func remoteNamespace(raw string) (host, owner string) {
 		if colon := strings.Index(raw, ":"); colon > 0 {
 			raw = "ssh://" + raw[:colon] + "/" + raw[colon+1:]
 		} else {
-			return "", ""
+			return "", "", ""
 		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
-		return "", ""
+		return "", "", ""
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 2 {
-		return "", ""
+		return "", "", ""
 	}
-	return strings.ToLower(u.Hostname()), strings.ToLower(strings.Join(parts[:len(parts)-1], "/"))
+	name = strings.ToLower(strings.TrimSuffix(parts[len(parts)-1], ".git"))
+	return strings.ToLower(u.Hostname()), strings.ToLower(strings.Join(parts[:len(parts)-1], "/")), name
 }
 
+// AssessOwnership classifies a repository without a repository permission
+// lookup; scans use assessOwnership with the permission they looked up.
 func AssessOwnership(ctx context.Context, repo Repository, identity Identity) Ownership {
+	return assessOwnership(ctx, repo, identity, "")
+}
+
+// assessOwnership classifies a repository. permission is the account's GitHub
+// permission on the primary remote (see accessEntry), or "" when it was not
+// looked up or GitHub gave no answer.
+func assessOwnership(ctx context.Context, repo Repository, identity Identity, permission string) Ownership {
 	result := Ownership{Group: "uncertain", Reason: "No verified ownership evidence", Evidence: []string{}}
 	// "Yours" includes a local ownership inference when there is no configured
 	// remote. Check Git's actual remote names (including URL-less definitions)
@@ -69,30 +86,16 @@ func AssessOwnership(ctx context.Context, repo Repository, identity Identity) Ow
 			result.Evidence = append(result.Evidence, "Filesystem ownership could not be attributed to the current OS user")
 		}
 	}
-	primary := ""
-	remotes := map[string]string{}
 	otherOwnedRemote := false
 	for _, entry := range repo.Config {
 		if strings.HasPrefix(entry.Key, "remote.") && strings.HasSuffix(entry.Key, ".url") {
-			name := strings.TrimSuffix(strings.TrimPrefix(entry.Key, "remote."), ".url")
-			if _, exists := remotes[name]; !exists {
-				// Git fetches from the first URL of a remote, even when later
-				// config entries provide additional URLs for the same remote.
-				remotes[name] = entry.Value
-			}
 			host, owner := remoteNamespace(entry.Value)
 			if host == identity.Host && identity.Login != "" && (strings.EqualFold(owner, identity.Login) || identity.Organizations[owner] == "admin") {
 				otherOwnedRemote = true
 			}
 		}
 	}
-	if origin, exists := remotes["origin"]; exists {
-		primary = origin
-	} else if len(remotes) == 1 {
-		for _, value := range remotes {
-			primary = value
-		}
-	}
+	primary := primaryRemote(repo.Config)
 	host, owner := remoteNamespace(primary)
 	if host != "" {
 		result.Evidence = append(result.Evidence, "Primary remote namespace: "+host+"/"+owner)
@@ -135,9 +138,17 @@ func AssessOwnership(ctx context.Context, repo Repository, identity Identity) Ow
 	case host == identity.Host && identity.Organizations[owner] == "admin":
 		result.Group, result.Reason = "owned", "You administer the primary remote's organization"
 		result.Evidence = append(result.Evidence, "Verified organization role: admin")
+	case host == identity.Host && identity.Organizations[owner] != "" && canPush(permission):
+		result.Group, result.Reason = "owned", "You can push to the primary remote"
+		result.Evidence = append(result.Evidence, "Verified organization role: "+identity.Organizations[owner], permissionEvidence(permission))
 	case host == identity.Host && identity.Organizations[owner] != "":
 		result.Reason = "Organization membership does not establish ownership"
-		result.Evidence = append(result.Evidence, "Verified organization role: "+identity.Organizations[owner])
+		result.Evidence = append(result.Evidence, "Verified organization role: "+identity.Organizations[owner], permissionEvidence(permission))
+		switch permission {
+		case "", "unavailable":
+		default:
+			result.Reason = "Organization membership without push access does not establish ownership"
+		}
 	case result.AuthorMatches > 0:
 		result.Reason = "Your authorship is present; ownership is unconfirmed"
 	case otherOwnedRemote:
@@ -151,6 +162,18 @@ func AssessOwnership(ctx context.Context, repo Repository, identity Identity) Ow
 		result.Reason = "Remote ownership could not be verified"
 	}
 	return result
+}
+
+func permissionEvidence(permission string) string {
+	switch permission {
+	case "":
+		return "Repository permission not verified"
+	case "none":
+		return "GitHub reports no access to this repository for this account or token"
+	case "unavailable":
+		return "GitHub declined to report this repository's permission (organization SSO or app restrictions, for example)"
+	}
+	return "GitHub repository permission: " + permission
 }
 
 func Refresh(ctx context.Context, paths, roots []string, workers int, identity Identity, progress Reporter) Snapshot {
@@ -180,17 +203,30 @@ func RefreshWithOwnedRepositories(ctx context.Context, paths, roots []string, wo
 	return snapshot
 }
 
-func ownershipPolicy(ctx context.Context, paths []string, identity Identity, owned map[string]bool) func(*Repository) {
+func ownershipPolicy(ctx context.Context, paths []string, identity Identity, owned map[string]bool) *repositoryPolicy {
 	explicit := map[string]bool{}
 	for _, path := range paths {
 		explicit[canonicalPath(path)] = true
 	}
-	return func(repo *Repository) {
-		repo.Ownership = AssessOwnership(ctx, *repo, identity)
-		selected := explicit[canonicalPath(repo.Path)]
-		for _, w := range repo.Worktrees {
-			selected = selected || explicit[canonicalPath(w.Path)]
-		}
-		repo.InventoryOnly = repo.Ownership.Group == "other" && !selected && !owned[RepositoryID(*repo)]
+	var access map[string]string
+	return &repositoryPolicy{
+		// Batched permission lookups (accessBatch repositories per request)
+		// for the scan's repositories that need one, before the parallel
+		// classification reads the answers.
+		prepare: func(repos []Repository) {
+			keys := make([]string, 0, len(repos))
+			for _, repo := range repos {
+				keys = append(keys, accessKey(repo, identity))
+			}
+			access = repositoryAccess(ctx, identity, keys)
+		},
+		classify: func(repo *Repository) {
+			repo.Ownership = assessOwnership(ctx, *repo, identity, access[accessKey(*repo, identity)])
+			selected := explicit[canonicalPath(repo.Path)]
+			for _, w := range repo.Worktrees {
+				selected = selected || explicit[canonicalPath(w.Path)]
+			}
+			repo.InventoryOnly = repo.Ownership.Group == "other" && !selected && !owned[RepositoryID(*repo)]
+		},
 	}
 }

@@ -31,10 +31,13 @@ type IdentityProvider struct {
 	invalidate bool
 }
 
+// Invalidate makes the next Get ask GitHub again. It runs when gh's account
+// files change, so cached repository permissions are dropped too.
 func (p *IdentityProvider) Invalidate() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.invalidate = true
+	p.mu.Unlock()
+	invalidateRepositoryAccess()
 }
 
 func commandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -65,7 +68,7 @@ func (p *IdentityProvider) Get(ctx context.Context) Identity {
 	host = strings.ToLower(host)
 	loginBytes, _ := commandOutput(ctx, "gh", "config", "get", "user", "--host", host)
 	configuredLogin := strings.TrimSpace(string(loginBytes))
-	tokenOverride := os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" || os.Getenv("GH_ENTERPRISE_TOKEN") != "" || os.Getenv("GITHUB_ENTERPRISE_TOKEN") != ""
+	tokenOverride := githubTokenOverride()
 	selection := fmt.Sprintf("%s/%s/%t", host, configuredLogin, tokenOverride)
 	ttl := 15 * time.Minute
 	if p.identity.Login == "" {

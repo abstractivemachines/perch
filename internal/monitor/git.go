@@ -297,9 +297,18 @@ func ScanWithProgress(ctx context.Context, paths []string, workers int, progress
 	return scanWithPolicy(ctx, paths, workers, progress, nil)
 }
 
+// repositoryPolicy classifies repositories after their metadata is read and
+// before any working files are inspected. prepare, when set, sees every
+// repository first, so network lookups can be batched instead of made per
+// repository inside the parallel classify calls.
+type repositoryPolicy struct {
+	prepare  func([]Repository)
+	classify func(*Repository)
+}
+
 // Classify repositories before reading worktree status. Inventory-only entries
 // retain lightweight metadata/config observations without walking their files.
-func scanWithPolicy(ctx context.Context, paths []string, workers int, progress Reporter, classify func(*Repository)) Snapshot {
+func scanWithPolicy(ctx context.Context, paths []string, workers int, progress Reporter, policy *repositoryPolicy) Snapshot {
 	snapshot := Snapshot{SchemaVersion: 1, StartedAt: time.Now().UTC(), Complete: true, Repositories: []Repository{}, Warnings: []string{}}
 	// Repository metadata and ownership use the worker pool, like worktree
 	// status: run serially, hundreds of discovered repositories meant thousands
@@ -355,11 +364,14 @@ func scanWithPolicy(ctx context.Context, paths []string, workers int, progress R
 		seedUpdatedTimes(repo)
 		step("Reading repositories", repositories, repo.Path)
 	})
-	if classify != nil {
+	if policy != nil {
 		completed = 0
 		progress.report(Progress{Phase: "Checking ownership", Total: repositories})
+		if policy.prepare != nil {
+			policy.prepare(snapshot.Repositories)
+		}
 		forEachParallel(repositories, workers, func(i int) {
-			classify(&snapshot.Repositories[i])
+			policy.classify(&snapshot.Repositories[i])
 			step("Checking ownership", repositories, snapshot.Repositories[i].Path)
 		})
 	}
