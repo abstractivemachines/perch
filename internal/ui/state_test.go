@@ -30,7 +30,7 @@ func TestUISettingsPersistAcrossRestarts(t *testing.T) {
 	if restarted.full || restarted.paused || restarted.help || restarted.stateError != "" {
 		t.Fatal("transient state or error restored")
 	}
-	info, err := os.Stat(filepath.Join(directory, "branchwatch", "ui.json"))
+	info, err := os.Stat(filepath.Join(directory, "treeline", "ui.json"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("saved settings permissions: %v %v", info, err)
 	}
@@ -75,7 +75,7 @@ func TestUIStateUsesXDGStateOrHome(t *testing.T) {
 	for _, base := range []string{"", "relative-state"} {
 		t.Setenv("XDG_STATE_HOME", base)
 		path, err := uiStatePath()
-		if err != nil || path != filepath.Join(home, ".local", "state", "branchwatch", "ui.json") {
+		if err != nil || path != filepath.Join(home, ".local", "state", "treeline", "ui.json") {
 			t.Fatalf("invalid fallback: %s %v", path, err)
 		}
 	}

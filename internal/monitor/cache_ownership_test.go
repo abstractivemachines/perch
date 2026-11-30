@@ -132,10 +132,10 @@ func TestIdentityCacheTracksActiveAccountAndOrganizationRoles(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	active := filepath.Join(directory, "active")
-	t.Setenv("BRANCHWATCH_TEST_ACCOUNT", active)
+	t.Setenv("TREELINE_TEST_ACCOUNT", active)
 	writeTest(t, active, "alice")
 	script := `#!/bin/sh
-login=$(cat "$BRANCHWATCH_TEST_ACCOUNT")
+login=$(cat "$TREELINE_TEST_ACCOUNT")
 if [ "$1" = config ]; then printf '%s\n' "$login"; exit 0; fi
 case "$*" in
   *memberships*) printf '%s\n' '[{"role":"admin","state":"active","organization":{"login":"Owned"}}]' '[{"role":"member","state":"active","organization":{"login":"Shared"}}]' ;;

@@ -61,9 +61,9 @@ func TestGitHubAccountSwitchWakesOwnershipRefresh(t *testing.T) {
 			}
 			account := filepath.Join(directory, "hosts.yml")
 			writeTest(t, account, "developer")
-			t.Setenv("BRANCHWATCH_TEST_ACCOUNT", account)
+			t.Setenv("TREELINE_TEST_ACCOUNT", account)
 			script := `#!/bin/sh
-login=$(cat "$BRANCHWATCH_TEST_ACCOUNT")
+login=$(cat "$TREELINE_TEST_ACCOUNT")
 if [ "$1" = config ]; then printf '%s\n' "$login"; exit 0; fi
 case "$*" in
  *memberships*) printf '[]\n';;

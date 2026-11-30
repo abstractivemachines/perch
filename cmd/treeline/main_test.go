@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/abstractivemachines/treeline/internal/monitor"
 )
 
 func TestInvalidArgumentsAndPartialJSON(t *testing.T) {

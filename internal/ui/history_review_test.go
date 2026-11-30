@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/abstractivemachines/treeline/internal/monitor"
 	"os"
 	"path/filepath"
 	"strings"

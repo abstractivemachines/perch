@@ -5,7 +5,7 @@ export GOPATH GOMODCACHE
 
 .PHONY: build test check
 build:
-	$(GO) build -trimpath -o bin/branchwatch ./cmd/branchwatch
+	$(GO) build -trimpath -o bin/treeline ./cmd/treeline
 
 test:
 	$(GO) test -race ./...

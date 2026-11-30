@@ -11,7 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/abstractivemachines/treeline/internal/monitor"
 )
 
 const activityWindow = 12 * time.Hour

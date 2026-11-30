@@ -13,7 +13,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/abstractivemachines/branchwatch/internal/monitor"
+	"github.com/abstractivemachines/treeline/internal/monitor"
 )
 
 // finishUIStateSaves runs the saves an action queued, as the program would,

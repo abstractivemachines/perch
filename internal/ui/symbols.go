@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/abstractivemachines/branchwatch/internal/monitor"
+import "github.com/abstractivemachines/treeline/internal/monitor"
 
 const selectionMark = "▌"
 

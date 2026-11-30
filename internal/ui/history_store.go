@@ -69,6 +69,8 @@ func fingerprintKey() []byte {
 // with another key are discarded rather than reported as changed hunks.
 func fingerprintKeyID() string {
 	mac := hmac.New(sha256.New, fingerprintKey())
+	// A fixed label, not the display name: it predates the rename to Treeline,
+	// and changing it would discard every saved hunk baseline.
 	mac.Write([]byte("branchwatch fingerprint key id"))
 	return hex.EncodeToString(mac.Sum(nil)[:8])
 }

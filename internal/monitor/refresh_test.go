@@ -23,9 +23,9 @@ func logGitCalls(t *testing.T) func() string {
 	}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
-	t.Setenv("BRANCHWATCH_REAL_GIT", real)
-	t.Setenv("BRANCHWATCH_GIT_LOG", log)
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$BRANCHWATCH_GIT_LOG\"\nexec \"$BRANCHWATCH_REAL_GIT\" \"$@\"\n"), 0755); err != nil {
+	t.Setenv("TREELINE_REAL_GIT", real)
+	t.Setenv("TREELINE_GIT_LOG", log)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TREELINE_GIT_LOG\"\nexec \"$TREELINE_REAL_GIT\" \"$@\"\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

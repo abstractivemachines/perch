@@ -55,7 +55,7 @@ func filteredWatcherFixture(t *testing.T) (string, string, *Watcher) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
-	for _, path := range []string{".codex", ".config/git", ".cache/branchwatch", ".local/state/branchwatch", "settings", "src/owner"} {
+	for _, path := range []string{".codex", ".config/git", ".cache/treeline", ".local/state/treeline", "settings", "src/owner"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(path)), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestWatcherIgnoresUnrelatedHomeAndConfigDirectoryWrites(t *testing.T) {
 	waitRefresh(t, w.Events) // Initial registration reconciles once.
 	w.Update(snapshot, []string{home})
 	expectIdle(t, w.Events) // Reusing the same watches must not reconcile again.
-	for _, name := range []string{".codex/state_5.sqlite-wal", ".codex/logs_2.sqlite-wal", ".codex/models_cache.json", ".zsh_history", ".config/other-app.conf", "settings/unrelated.json", ".local/state/branchwatch/ui.json"} {
+	for _, name := range []string{".codex/state_5.sqlite-wal", ".codex/logs_2.sqlite-wal", ".codex/models_cache.json", ".zsh_history", ".config/other-app.conf", "settings/unrelated.json", ".local/state/treeline/ui.json"} {
 		path := filepath.Join(home, filepath.FromSlash(name))
 		writeTest(t, path, "first")
 		writeTest(t, path, "second")

@@ -37,10 +37,10 @@ func TestInventoryAndIdentityCachesRejectFIFOsWithoutBlocking(t *testing.T) {
 	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
 		t.Setenv(key, "")
 	}
-	if err := os.Mkdir(filepath.Join(directory, "branchwatch"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "treeline"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(directory, "branchwatch", "identity.json"), 0600); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(directory, "treeline", "identity.json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nif [ \"$1\" = config ]; then printf 'developer\\n'; exit 0; fi\ncase \"$*\" in\n*memberships*) printf '[]\\n';;\n*) printf '{\"login\":\"developer\",\"id\":42}\\n';;\nesac\n"

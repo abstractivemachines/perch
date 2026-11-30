@@ -1,4 +1,4 @@
-module github.com/abstractivemachines/branchwatch
+module github.com/abstractivemachines/treeline
 
 go 1.26.0
 
