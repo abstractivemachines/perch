@@ -45,6 +45,26 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 	if len(touched) == 0 {
 		return
 	}
+	// Ancestor activity is for list badges, not additional file observations.
+	ancestors := map[string]bool{}
+	knownFiles := map[string]bool{}
+	for path := range touched {
+		for parent := filepath.Dir(path); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			if !touched[parent] {
+				break
+			}
+			ancestors[parent] = true
+		}
+	}
+	for _, snapshot := range []monitor.Snapshot{next, previous} {
+		for _, repo := range snapshot.Repositories {
+			for _, tree := range repo.Worktrees {
+				for _, change := range changesOf(tree) {
+					knownFiles[filepath.Join(tree.Path, change.Path)] = true
+				}
+			}
+		}
+	}
 	records := map[string]activityRecord{}
 	capture := func(snapshot monitor.Snapshot, removed bool) {
 		for _, repo := range snapshot.Repositories {
@@ -92,11 +112,20 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 					if err != nil || !filepath.IsLocal(rel) || rel == "." || strings.Contains("/"+filepath.ToSlash(rel)+"/", "/.git/") {
 						continue
 					}
-					if info, err := os.Lstat(path); err == nil && info.IsDir() {
+					if ancestors[path] && !knownFiles[path] {
+						continue
+					}
+					info, statErr := os.Lstat(path)
+					if statErr == nil && info.IsDir() {
 						continue
 					}
 					record := tree
 					record.File, record.Action = rel, "edited"
+					if os.IsNotExist(statErr) && !knownFiles[path] {
+						if _, known := m.historyRecords[record.key()]; !known {
+							continue
+						}
+					}
 					matched := false
 					for _, c := range changesOf(w) {
 						if c.Path != rel {
@@ -114,7 +143,7 @@ func (m *model) captureHistory(touched map[string]bool, next, previous monitor.S
 							record.Action = "conflict"
 						}
 					}
-					if _, err := os.Lstat(path); os.IsNotExist(err) {
+					if os.IsNotExist(statErr) {
 						record.Action = "deleted"
 					}
 					// A transition to clean should retain what was previously observed.
@@ -170,10 +199,7 @@ func (m *model) pruneHistory() {
 	m.historyRecords = kept
 }
 
-type historyRow struct {
-	record activityRecord
-	text   string
-}
+type historyRow struct{ record activityRecord }
 
 func (m model) historyAllowed(r activityRecord) bool {
 	// Explicit discovery selections remain boundaries for saved observations.
@@ -183,6 +209,7 @@ func (m model) historyAllowed(r activityRecord) bool {
 		selected = selected || activityWithin(root, r.RepoPath) || activityWithin(root, r.Worktree)
 	}
 	group := r.Group
+	monitored, explicit := false, false
 	excluded := false
 	for _, repo := range m.snapshot.Repositories {
 		if repoKey(repo) != r.RepoKey {
@@ -191,6 +218,7 @@ func (m model) historyAllowed(r activityRecord) bool {
 		if repo.InventoryOnly {
 			return false
 		}
+		monitored = true
 		group = m.repositoryGroup(repo)
 		selected = true // This live inventory already obeys the explicit discovery selection.
 		if r.Worktree == "" && len(repo.Worktrees) > 0 {
@@ -213,9 +241,10 @@ func (m model) historyAllowed(r activityRecord) bool {
 	}
 	for _, path := range m.opts.Paths {
 		path, _ = filepath.Abs(path)
-		selected = selected || path == r.RepoPath || path == r.Worktree || path == r.RepoKey
+		explicit = explicit || path == r.RepoPath || path == r.Worktree || path == r.RepoKey
+		selected = selected || explicit
 	}
-	if !selected || group == "other" {
+	if !selected || (group == "other" && !monitored && !explicit) {
 		return false
 	}
 	if r.Worktree != "" {
@@ -259,6 +288,9 @@ func (m model) historyCurrent(r activityRecord) string {
 			}
 			return "now clean"
 		}
+		if !m.snapshot.Complete || len(repo.Errors) != 0 {
+			return "current state unavailable"
+		}
 		return "worktree removed"
 	}
 	if m.snapshot.Complete {
@@ -266,7 +298,43 @@ func (m model) historyCurrent(r activityRecord) string {
 	}
 	return "current state unavailable"
 }
+
+type historyViewCache struct {
+	rows         []historyRow
+	revision     uint64
+	count, hours int
+	scope        string
+	expires      time.Time
+}
+
+func (m model) validHistoryCache() bool {
+	c := m.historyCache
+	return c != nil && c.revision == m.historyRevision && c.count == len(m.historyRecords) && c.hours == m.historyWindow() && c.scope == m.scope && m.activityNow().Before(c.expires)
+}
+func (m *model) cacheHistoryRows() {
+	if m.validHistoryCache() {
+		return
+	}
+	rows := m.buildHistoryRows()
+	expires := m.activityNow().Add(m.historyDuration())
+	for _, row := range rows {
+		expires = minTime(expires, row.record.At.Add(m.historyDuration()))
+	}
+	m.historyCache = &historyViewCache{rows: rows, revision: m.historyRevision, count: len(m.historyRecords), hours: m.historyWindow(), scope: m.scope, expires: expires}
+}
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
 func (m model) historyRows() []historyRow {
+	if m.validHistoryCache() {
+		return m.historyCache.rows
+	}
+	return m.buildHistoryRows()
+}
+func (m model) buildHistoryRows() []historyRow {
 	// Build groups from matching records so clean/removed worktrees survive live filters.
 	records := map[string]activityRecord{}
 	for key, r := range m.historyRecords {
@@ -289,9 +357,12 @@ func (m model) historyRows() []historyRow {
 		if trees[r.RepoKey] == nil {
 			trees[r.RepoKey] = map[string]activityRecord{}
 		}
-		if old, ok := trees[r.RepoKey][r.Worktree]; !ok || r.At.After(old.At) {
+		if old, ok := trees[r.RepoKey][r.Worktree]; !ok || r.At.After(old.At) || (r.At.Equal(old.At) && r.File == "") {
 			parent := r
 			parent.File = ""
+			if r.File != "" {
+				parent.Action = "updated"
+			}
 			trees[r.RepoKey][r.Worktree] = parent
 		}
 		if r.File != "" {
@@ -303,30 +374,47 @@ func (m model) historyRows() []historyRow {
 			if c := b.At.Compare(a.At); c != 0 {
 				return c
 			}
-			return strings.Compare(a.key(), b.key())
+			if c := strings.Compare(a.RepoKey, b.RepoKey); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Worktree, b.Worktree); c != 0 {
+				return c
+			}
+			return strings.Compare(a.File, b.File)
 		})
 	}
 	repoRows := slices.Collect(maps.Values(repos))
 	sorted(repoRows)
 	var rows []historyRow
 	for _, repo := range repoRows {
-		rows = append(rows, historyRow{repo, repoIcon + " " + safe(repo.RepoName) + " · " + shortPath(repo.RepoPath)})
+		rows = append(rows, historyRow{record: repo})
 		treeRows := slices.Collect(maps.Values(trees[repo.RepoKey]))
 		sorted(treeRows)
 		for _, tree := range treeRows {
-			name := tree.Branch
-			if name == "" {
-				name = filepath.Base(tree.Worktree)
-			}
-			rows = append(rows, historyRow{tree, "  " + worktreeIcon + " " + safe(name) + " · " + safe(tree.Action) + " · " + m.historyCurrent(tree)})
+			rows = append(rows, historyRow{record: tree})
 			fileRows := files[tree.RepoKey+"\x00"+tree.Worktree]
 			sorted(fileRows)
 			for _, file := range fileRows {
-				rows = append(rows, historyRow{file, "    " + fileTypeIcon(file.File).glyph + " " + safe(file.File) + " · " + safe(file.Action) + " · " + m.historyCurrent(file)})
+				rows = append(rows, historyRow{record: file})
 			}
 		}
 	}
 	return rows
+}
+
+// Format visible rows only; navigation and grouping need record metadata.
+func (m model) historyRowText(r activityRecord) string {
+	if r.Worktree == "" {
+		return repoIcon + " " + safe(r.RepoName) + " · " + shortPath(r.RepoPath)
+	}
+	if r.File != "" {
+		return "    " + fileTypeIcon(r.File).glyph + " " + safe(r.File) + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
+	}
+	name := r.Branch
+	if name == "" {
+		name = filepath.Base(r.Worktree)
+	}
+	return "  " + worktreeIcon + " " + safe(name) + " · " + safe(r.Action) + " · " + m.historyCurrent(r)
 }
 func (m model) historyControls() []uiControl {
 	parts := []uiControl{{"HISTORY", ""}}
@@ -365,7 +453,7 @@ func (m model) historyLines() []string {
 		row := rows[i]
 		age := elapsedAge(m.activityNow(), row.record.At, m.historyDuration())
 		available := max(0, m.width-listGutterWidth-ansi.StringWidth(age)-4)
-		text := fit(row.text, available) + " · " + age
+		text := fit(m.historyRowText(row.record), available) + " · " + age
 		lines = append(lines, m.listRow(text, row.record.At, i == m.historyIndex, 0, m.width))
 	}
 	return lines

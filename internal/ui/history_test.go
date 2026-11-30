@@ -124,7 +124,7 @@ func TestHistoryRetainsCleanFilesAndRemovedWorktrees(t *testing.T) {
 	m.snapshot = clean
 	m.history = true
 	rows := m.historyRows()
-	if len(rows) != 3 || !strings.Contains(rows[2].text, "now clean") {
+	if len(rows) != 3 || !strings.Contains(m.historyRowText(rows[2].record), "now clean") {
 		t.Fatalf("clean file vanished from history: %+v", rows)
 	}
 	m.historyIndex = 2
@@ -138,7 +138,7 @@ func TestHistoryRetainsCleanFilesAndRemovedWorktrees(t *testing.T) {
 	m.recordSnapshotActivity(removed)
 	m.snapshot = removed
 	rows = m.historyRows()
-	if len(rows) != 3 || !strings.Contains(rows[1].text, "worktree removed") {
+	if len(rows) != 3 || !strings.Contains(m.historyRowText(rows[1].record), "worktree removed") {
 		t.Fatal("removed worktree lost its activity history")
 	}
 	missing := copyActivitySnapshot(removed)

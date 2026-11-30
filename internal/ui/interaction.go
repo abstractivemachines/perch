@@ -180,7 +180,9 @@ func (m *model) polishKey(key string) (bool, tea.Cmd) {
 		}
 		return true, m.refilter()
 	case "e":
+		anchor := m.diffAnchor()
 		m.unfold = !m.unfold
+		m.restoreDiffAnchor(anchor)
 		m.clampDiffScroll()
 	case "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down":
 		delta := -3
@@ -366,7 +368,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				m.fileTop = max(0, min(start+step, max(0, len(entries)-r.h)))
 				m.fileManual = true
 			case 2:
-				m.scroll = max(0, min(m.scroll+step, len(m.renderRows())-1))
+				m.scrollDiff(step)
 			}
 			return nil
 		}
@@ -403,15 +405,17 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 			return m.pickFile()
 		}
-		if !m.snapshot.Cached && !m.inventoryOnly() && m.diffError == "" && m.diff.Text != "" {
-			rows := m.renderRows()
-			start, pinned := diffViewport(rows, m.scroll, r.h)
+		if !m.snapshot.Cached && !m.inventoryOnly() && (len(m.stream) > 0 || (m.diffError == "" && m.diff.Text != "")) {
+			rows, scroll := m.diffViewportRows(r.h)
+			start, pinned := diffViewport(rows, scroll, r.h)
 			if e.Y-r.y < len(pinned) {
 				return nil
 			}
 			at := start + e.Y - r.y - len(pinned)
 			if at >= 0 && at < len(rows) && rows[at].fold {
+				anchor := m.diffAnchor()
 				m.unfold = true
+				m.restoreDiffAnchor(anchor)
 				m.clampDiffScroll()
 			}
 		}

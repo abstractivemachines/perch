@@ -98,10 +98,12 @@ func TestFiltersAndSelectionSurviveRefresh(t *testing.T) {
 		}
 	}
 	m.file = 2
-	m.scroll = 3
+	m.pickFile()
+	m.scroll++
+	before := m.scroll
 	next, _ := m.Update(snapshotMsg(m.snapshot))
 	updated := next.(model)
-	if updated.changes()[updated.file].Path != "c.go" || updated.scroll != 3 {
+	if updated.changes()[updated.file].Path != "c.go" || updated.scroll != before {
 		t.Fatal("refresh moved file or scroll")
 	}
 }

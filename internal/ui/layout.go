@@ -284,11 +284,33 @@ func (m model) fileEntries(width int) []listLine {
 			name = safe(c.Original) + " → " + name
 		}
 		counts := ""
-		if st, ok := m.stats[c.Path]; ok && m.current() != nil && m.statsPath == m.current().Path && m.statsStaged == m.staged {
+		staged := m.staged
+		if i < len(m.stream) {
+			staged = m.stream[i].key.staged
+		}
+		if st, ok := m.stats[c.Path]; ok && m.current() != nil && m.statsPath == m.current().Path && m.statsStaged == staged {
 			if st.Binary {
 				counts = " binary"
 			} else {
 				counts = fmt.Sprintf(" +%d −%d", st.Added, st.Deleted)
+			}
+		}
+		if i < len(m.stream) {
+			section := m.stream[i]
+			if section.ready && !section.dirty && section.err == "" && !section.diff.Truncated {
+				switch {
+				case section.diff.Binary || strings.Contains("\n"+section.diff.Text, "\nBinary files "):
+					counts = " binary"
+				case section.change.Kind == "untracked":
+					counts = fmt.Sprintf(" +%d", section.diff.AddedLines)
+				case section.prepared != nil:
+					added, deleted := 0, 0
+					for _, h := range section.prepared.hunks {
+						added += h.added
+						deleted += h.deleted
+					}
+					counts = fmt.Sprintf(" +%d −%d", added, deleted)
+				}
 			}
 		}
 		if c.Kind == "untracked" && i == m.file && !m.diffBusy && !m.diff.Truncated && m.diffError == "" && m.diff.Text != "" {
@@ -352,10 +374,10 @@ func (m model) diffLines(height int) []string {
 	if m.inventoryOnly() {
 		return []string{muted + "Other repositories are not monitored for file changes." + reset, muted + "Select this repository with --repo to enable monitoring." + reset}
 	}
-	if m.diffError != "" {
+	if len(m.stream) == 0 && m.diffError != "" {
 		return []string{red + safe(m.diffError) + reset}
 	}
-	if m.diff.Text == "" {
+	if len(m.stream) == 0 && m.diff.Text == "" {
 		if m.diffBusy {
 			return []string{muted + "Loading diff…" + reset}
 		}
@@ -364,8 +386,8 @@ func (m model) diffLines(height int) []string {
 		}
 		return []string{muted + "No changes in this view. Press s to toggle staged." + reset}
 	}
-	rows := m.renderRows()
-	start, pinned := diffViewport(rows, m.scroll, height)
+	rows, scroll := m.diffViewportRows(height)
+	start, pinned := diffViewport(rows, scroll, height)
 	var lines []string
 	for _, row := range pinned {
 		lines = append(lines, renderDiffRow(row, m.diffWidth()))
@@ -383,11 +405,32 @@ func diffViewport(rows []diffRow, scroll, height int) (int, []diffRow) {
 	if height < 2 {
 		return start, nil
 	}
-	header := -1
+	header, file := -1, -1
 	for i := 0; i <= start && i < len(rows); i++ {
+		if rows[i].fileHeader {
+			file, header = i, -1
+		}
 		if rows[i].hunk {
 			header = i
 		}
+	}
+	if file >= 0 {
+		pinned := []diffRow{rows[file]}
+		if header >= 0 && height >= 3 {
+			pinned = append(pinned, rows[header])
+			if height >= 4 && header+1 < len(rows) && rows[header+1].hunkDetails {
+				pinned = append(pinned, rows[header+1])
+			}
+		}
+		if start == file {
+			start++
+		}
+		if header >= 0 && len(pinned) > 1 {
+			for start >= header && start < header+len(pinned)-1 {
+				start++
+			}
+		}
+		return start, pinned
 	}
 	if header < 0 {
 		return start, []diffRow{{unified: cyan + "n/p hunks · e context" + reset}}

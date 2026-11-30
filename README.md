@@ -17,6 +17,10 @@ The dashboard opens when stdin and stdout are terminals. Piped output defaults t
 
 ## View and navigate
 
+The diff pane is one continuous stream of the selected worktree’s visible changed files, in file-list order. Scroll with the mouse, arrows, Vim keys, or PageUp/PageDown to cross file boundaries. Selecting a file jumps to its section; scrolling updates the file selection. File headers identify each section and stay visible alongside the current hunk while scrolling. A subtle grey divider with a blank line on either side separates files. Scrolling skips duplicate positions created by pinned headers, so the first arrow or wheel input moves the visible diff. Staged-only files default to staged changes; other files default to their working edits. Press `s` to switch sides for the current file without replacing the other sections. Binary, empty, unavailable, and truncated previews keep their own sections.
+
+Previews load near the viewport, one at a time. Row positions are indexed during preparation, so scrolling formats only the visible lines and pinned headers. The cache retains up to 64 previews with an 8 MiB patch-text target and an estimated 32 MiB prepared-preview target (visible sections can exceed those targets); individual previews retain the 512 KiB content limit. Evicted sections retain their heights and reload when revisited. Live edits refresh affected sections, and changes to earlier files preserve the current file and offset. No background polling is added.
+
 Repositories are collapsible groups. Each checkout is labeled **main** or **linked**, following [Git's documented worktree terminology](https://git-scm.com/docs/git-worktree): the original checkout created by `git init` or `git clone` is the **main worktree**, and additional checkouts registered with `git worktree add` are **linked worktrees**. A **bare repository** is labeled separately. These labels come from Git's worktree inventory, not directory naming or the presence of a `.git` directory. Discovery can start at either kind of worktree and still enumerate all registered worktrees, including ones outside the discovery root.
 
 The repository row also represents its main worktree, showing the repository name, parent directory, `[main]`, checked-out branch, and status on one line. This avoids repeating both the main checkout row and the directory name at the end of its path. Linked worktrees remain indented beneath it with explicit `[linked]` labels. Branch and status take priority over location in narrow panes. A compact main header omits `[main]` and may shorten the repository name to keep its branch and status visible; the selection breadcrumb still names the main worktree explicitly. Select the repository row to view the main worktree’s files and diff; click its `+`/`−` marker or press `z` to expand or collapse linked worktrees. The main row stays first within each group; repository groups and linked children follow the chosen sort order. If a filter hides the main worktree, a plain repository heading supplies context without making that hidden checkout selectable. Collapsing a group retains the selected worktree and shows its kind, branch, and status in the header. Locations are shortened from the left or middle to fit the pane. Long paths retain nearby parent directories; cache paths retain the containing project and `.cache` where space permits. Press `i` to see the full main and selected worktree paths, wrapped to fit the terminal, alongside ownership evidence. The selection breadcrumb shows the repository, kind, checkout path, branch, and selected file. Repository headings show the linked-worktree count when space permits; the status line shows how many linked worktrees are visible out of the total discovered. Ownership or change filters can hide entries. Press `w` to toggle linked worktrees only within your current ownership and change filters. Pressing it again shows main and linked worktrees with those same filters. Use `a` to clear all filters and expand every repository. Empty parent directories under `.worktrees` are not Git worktrees.
@@ -29,12 +33,12 @@ Selection uses a solid `▌` marker as well as a neutral grey highlight with dar
 | Tab / Shift+Tab | Cycle focused pane |
 | 1 / 2 / 3 | Focus worktrees / files / diff |
 | ↑ / ↓ or k / j | Move selection or scroll |
-| [ / ] | Previous / next file |
-| s | Switch staged and unstaged changes |
+| [ / ] | Jump to previous / next file in the diff stream |
+| s | Switch staged and unstaged changes for the current file |
 | v | Switch split and unified diff |
 | L (Shift+l) | Toggle columns and navigation above the diff |
 | f | Expand the diff to the full terminal |
-| n / p | Next / previous diff hunk |
+| n / p | Next / previous hunk or file boundary |
 | H (Shift+h) | Open activity history; Left/Right or h/l selects 12 / 24 / 48 hours |
 | Shift+Left / Shift+Right | Scroll long diff lines horizontally |
 | PageUp / PageDown, g / G | Page or jump to first / last row |

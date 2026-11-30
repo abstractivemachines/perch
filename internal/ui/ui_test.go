@@ -114,7 +114,7 @@ func TestFileSelectionGenerationAndStaleResults(t *testing.T) {
 	if next.(model).diff.Text == "stale" {
 		t.Fatal("stale diff replaced selection")
 	}
-	next, _ = updated.Update(diffMsg{generation: 1, diff: monitor.Diff{Text: "fresh"}})
+	next, _ = updated.Update(diffMsg{generation: 1, key: updated.loadingKey, diff: monitor.Diff{Text: "fresh"}})
 	if next.(model).diff.Text != "fresh" {
 		t.Fatal("current diff dropped")
 	}

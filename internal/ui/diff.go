@@ -48,6 +48,11 @@ func fit(s string, width int) string {
 
 type diffRow struct {
 	left, right, unified string
+	fileHeader           bool
+	fileDivider          bool
+	fileSpacer           bool
+	fileIndex            int
+	sourceRow            int
 	hunk                 bool
 	hunkDetails          bool
 	fold                 bool
@@ -94,6 +99,12 @@ func shadeGutter(content, background string) string {
 }
 
 func renderDiffRow(row diffRow, width int) string {
+	if row.fileDivider {
+		return "\x1b[38;5;240m" + strings.Repeat("─", max(0, width)) + reset
+	}
+	if row.fileSpacer {
+		return strings.Repeat(" ", max(0, width))
+	}
 	gutterWidth := row.gutterSize(width)
 	leftWidth := max(0, (width-gutterWidth)/2)
 	background := row.gutterBackground

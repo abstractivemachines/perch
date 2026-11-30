@@ -44,6 +44,8 @@ type diffMsg struct {
 	err        error
 	prepared   *preparedDiff
 	key        diffKey
+	heights    [4]int
+	memory     int
 }
 
 type model struct {
@@ -61,12 +63,17 @@ type model struct {
 	diffBusy                                        bool
 	generation                                      int
 	cancelDiff                                      context.CancelFunc
+	stream                                          []diffSection
+	streamPath, streamFilter                        string
+	loadingKey                                      diffKey
+	pendingDiffEnd                                  diffKey
 	watcher                                         *monitor.Watcher
 	watchError                                      string
 	pending, config                                 bool
 	pendingRefresh                                  monitor.RefreshRequest
 	lastIdentity                                    monitor.Identity
 	paused                                          bool
+	pausedDiff                                      bool
 	infoScroll                                      int
 	progress                                        monitor.Progress
 	progressEvents                                  chan monitor.Progress
@@ -112,6 +119,7 @@ type model struct {
 	historyHours, historyIndex                      int
 	historyMessage, historyPath, historyError       string
 	historyRecords                                  map[string]activityRecord
+	historyCache                                    *historyViewCache
 	historyWriter                                   *historyWriter
 	historyRevision, historySaved                   uint64
 	historySavePending, historySaving               bool
@@ -266,38 +274,36 @@ func (m model) changes() []monitor.Change {
 }
 
 func (m *model) loadDiff(resetPosition bool) tea.Cmd {
-	if m.cancelDiff != nil {
-		m.cancelDiff()
-		m.cancelDiff = nil
-	}
-	m.generation++
-	if resetPosition {
-		m.scroll, m.horizontal = 0, 0
-		m.diff = monitor.Diff{}
-		m.prepared = nil
-	}
-	m.diffError = ""
-	changes, w := m.changes(), m.current()
-	if w == nil || m.inventoryOnly() || m.file >= len(changes) || m.file < 0 {
-		m.diff, m.diffBusy = monitor.Diff{}, false
-		m.prepared = nil
+	m.pausedDiff = m.paused
+	staged := m.staged
+	m.reconcileStream(nil)
+	if m.file < 0 || m.file >= len(m.stream) {
 		return nil
 	}
-	change, generation, path, staged := changes[m.file], m.generation, w.Path, m.staged
-	key := diffKey{worktree: path, path: change.Path, original: change.Original, kind: change.Kind, staged: staged}
-	ctx, cancel := context.WithCancel(m.ctx)
-	m.cancelDiff, m.diffBusy = cancel, true
-	return func() tea.Msg {
-		diff, err := monitor.FileDiff(ctx, path, change, staged)
-		return diffMsg{generation: generation, diff: diff, err: err, prepared: prepareDiff(diff.Text, change.Path), key: key}
+	m.cancelStreamLoad()
+	m.stream = slices.Clone(m.stream)
+	section := &m.stream[m.file]
+	if section.key.staged != staged {
+		*section = diffSection{key: section.key, change: section.change}
+		section.key.staged = staged
 	}
+	section.manual = true
+	section.dirty = true
+	if resetPosition {
+		m.horizontal = 0
+		m.jumpToDiffFile(m.file)
+	}
+	m.syncDiffSelection()
+	return m.scheduleStream()
 }
 
 func (m *model) pickFile() tea.Cmd {
-	if cs := m.changes(); m.file >= 0 && m.file < len(cs) {
-		m.staged = m.filter == "staged" || (cs[m.file].Index != "." && cs[m.file].Index != "?" && cs[m.file].Worktree == ".")
-	}
-	cmd := m.loadDiff(true)
+	m.pendingDiffEnd = diffKey{}
+	m.pausedDiff = m.paused
+	m.reconcileStream(nil)
+	m.jumpToDiffFile(m.file)
+	m.syncDiffSelection()
+	cmd := m.scheduleStream()
 	if w := m.current(); w == nil || m.statsPath != w.Path || m.statsStaged != m.staged {
 		stats := m.loadStats()
 		return tea.Batch(cmd, stats)
@@ -306,9 +312,24 @@ func (m *model) pickFile() tea.Cmd {
 }
 
 func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if m.history {
+		m.cacheHistoryRows()
+	}
 	next, cmd := m.update(message)
 	updated := next.(model)
+	if updated.paused && m.paused && m.scroll != updated.scroll {
+		updated.pausedDiff = true
+	}
+	if len(m.stream) > 0 && m.streamPath == updated.streamPath && m.streamFilter == updated.streamFilter && m.file == updated.file && m.streamShape() != updated.streamShape() {
+		updated.restoreDiffAnchor(m.diffAnchor())
+	}
+	updated.syncDiffSelection()
+	cmd = tea.Batch(cmd, updated.scheduleStream())
+	if !reflect.DeepEqual(updated.excludedWorktrees, m.excludedWorktrees) || !reflect.DeepEqual(updated.ownedRepositories, m.ownedRepositories) {
+		updated.historyCache = nil
+	}
 	if updated.history {
+		updated.cacheHistoryRows()
 		rows := updated.historyRows()
 		if m.history {
 			before := m.historyRows()
@@ -375,6 +396,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.MouseMsg:
+		switch msg.(type) {
+		case tea.MouseWheelMsg, tea.MouseClickMsg:
+			m.pendingDiffEnd = diffKey{}
+		}
 		cmd := m.handleMouse(msg)
 		return m, cmd
 	case pulseMsg:
@@ -446,6 +471,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.generation != m.generation {
 			return m, nil
 		}
+		if len(m.stream) > 0 {
+			m.acceptStreamDiff(msg)
+			break
+		}
 		m.diffBusy = false
 		m.diff, m.diffError = msg.diff, ""
 		m.prepared = msg.prepared
@@ -457,6 +486,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.scroll = min(m.scroll, max(0, len(m.renderRows())-1))
 	case tea.KeyPressMsg:
+		if key := msg.String(); key != "G" && key != "end" {
+			m.pendingDiffEnd = diffKey{}
+		}
 		if m.menu {
 			cmd := m.menuKey(msg)
 			return m, cmd
@@ -480,11 +512,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "space":
 			m.paused = !m.paused
+			m.pausedDiff = false
 			if m.paused {
-				if m.cancelDiff != nil {
-					m.cancelDiff()
-				}
-				m.generation++
+				m.cancelStreamLoad()
 				m.diffBusy = false
 				if m.cancelStats != nil {
 					m.cancelStats()
@@ -583,8 +613,13 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.stacked = !m.stacked
 			m.revealPane()
 		case "v":
+			anchor := m.diffAnchor()
 			m.split = !m.split
-			m.scroll = 0
+			if len(m.stream) > 0 {
+				m.restoreDiffAnchor(anchor)
+			} else {
+				m.scroll = 0
+			}
 		case "s":
 			m.staged = !m.staged
 			cmd := m.loadDiff(true)
@@ -633,13 +668,21 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.focus == 1 {
 				ptr, limit = &m.file, len(m.changes())
 			} else {
-				ptr, limit = &m.scroll, len(m.renderRows())
+				ptr, limit = &m.scroll, m.diffRowCount()
 			}
 			before := *ptr
 			if key == "g" || key == "home" {
 				*ptr = 0
 			} else if key == "G" || key == "end" {
 				*ptr = max(0, limit-1)
+				if ptr == &m.scroll && len(m.stream) > 0 {
+					last := m.stream[len(m.stream)-1]
+					if !last.ready || last.dirty {
+						m.pendingDiffEnd = last.key
+					}
+				}
+			} else if ptr == &m.scroll {
+				m.scrollDiff(step)
 			} else {
 				*ptr = max(0, min(*ptr+step, limit-1))
 			}
@@ -651,24 +694,18 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		case "n", "p":
-			rows := m.renderRows()
 			direction := 1
 			if key == "p" {
 				direction = -1
 			}
-			for i := m.scroll + direction; i >= 0 && i < len(rows); i += direction {
-				if rows[i].hunk {
-					m.scroll = i
-					break
-				}
-			}
+			m.jumpDiffHunk(direction)
 		}
 	}
 	return m, nil
 }
 
 func (m *model) clampDiffScroll() {
-	m.scroll = max(0, min(m.scroll, len(m.renderRows())-1))
+	m.scroll = max(0, min(m.scroll, m.diffRowCount()-1))
 }
 
 func (m *model) revealPane() {
@@ -705,7 +742,8 @@ func (m model) pageSize() int {
 	case 1:
 		return m.visiblePageEntries(1, navigation)
 	default:
-		_, pinned := diffViewport(m.renderRows(), m.scroll, diff)
+		rows, scroll := m.diffViewportRows(diff)
+		_, pinned := diffViewport(rows, scroll, diff)
 		return max(1, diff-len(pinned))
 	}
 }
@@ -714,6 +752,9 @@ func (m model) diffWidth() int {
 	return m.geometry()[2].w
 }
 func (m model) renderRows() []diffRow {
+	if len(m.stream) > 0 {
+		return m.streamRows()
+	}
 	p := m.prepared
 	if p == nil {
 		p = prepareDiff(m.diff.Text, "")
@@ -772,6 +813,9 @@ func (m model) infoTitle() string {
 }
 
 func (m model) View() tea.View {
+	if m.history {
+		m.cacheHistoryRows()
+	}
 	if m.width < 60 || m.height < 12 {
 		v := tea.NewView("Branchwatch needs a terminal at least 60 × 12.\nResize, or press q to quit.")
 		v.AltScreen = true
@@ -1062,6 +1106,7 @@ func lineAt(lines []string, i int) string {
 }
 
 func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) {
+	m.historyCache = nil
 	if m.paused {
 		m.busy = false
 		m.pending = true
@@ -1075,6 +1120,7 @@ func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) 
 		file = cs[m.file].Path
 	}
 	m.rememberCollapsedSelection()
+	anchor := m.diffAnchor()
 	m.recordSnapshotActivity(result.Snapshot)
 	m.snapshot, m.busy = result.Snapshot, false
 	m.clock = time.Now()
@@ -1121,12 +1167,23 @@ func (m model) applySnapshot(result monitor.RefreshResult) (tea.Model, tea.Cmd) 
 			break
 		}
 	}
-	changed := m.current() == nil || m.current().Path != path
+	changedTree := m.current() == nil || m.current().Path != path
+	changed := changedTree
 	nextFile := ""
 	if cs := m.changes(); m.file < len(cs) {
 		nextFile = cs[m.file].Path
 	}
 	changed = changed || nextFile != file
+	if len(m.stream) > 0 && !changedTree {
+		m.reconcileStream(&result)
+		m.restoreDiffAnchor(anchor)
+		m.syncDiffSelection()
+		var stats tea.Cmd
+		if result.Affects(path) {
+			stats = m.loadStats()
+		}
+		return m, tea.Batch(m.scheduleStream(), stats, rescan, age)
+	}
 	if changed {
 		generation := m.statsGeneration
 		cmd := m.pickFile()

@@ -117,6 +117,7 @@ func TestIncrementalCacheRetryClearsOnlyPreviousCacheWarning(t *testing.T) {
 func TestIncrementalResultsPreserveUnrelatedDiffAndSelection(t *testing.T) {
 	for _, changed := range []string{"/other/file.txt", "/repo/elsewhere.txt", "/repo/file.txt"} {
 		m := testModel()
+		seedStream(&m)
 		m.scopeSelected, m.focus, m.scroll = true, 2, 1
 		m.generation, m.statsGeneration = 10, 20
 		result := monitor.RefreshResult{Snapshot: m.snapshot, Worktrees: []string{filepath.Dir(changed)}, Files: []string{changed}}

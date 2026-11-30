@@ -22,6 +22,7 @@ type codeLine struct {
 type preparedDiff struct {
 	lines []codeLine
 	hunks []diffHunk
+	plans [4]diffPlan
 }
 
 // Parse and lex once in the asynchronous diff command, never on each animation
@@ -40,6 +41,9 @@ func prepareDiff(text, name string) *preparedDiff {
 				p.lines[i].tokens = nil
 			}
 			p.lines[i].color = p.lines[i].paint()
+		}
+		for shape := range p.plans {
+			p.plans[shape] = p.makePlan(shape&1 != 0, shape&2 == 0)
 		}
 	}()
 	inside := false
@@ -249,19 +253,48 @@ func (l codeLine) formatted(split bool, horizontal int) string {
 	}
 	return muted + nums + reset + " " + color + string(l.sign) + reset + l.colored(horizontal)
 }
-func (p *preparedDiff) rows(split bool, horizontal int, fold bool) []diffRow {
-	var rows []diffRow
+
+// Plans contain source indices, never formatted lines. Build them once with
+// syntax preparation, then format just the viewport and its pinned headers.
+type plannedRow struct {
+	left, right, hunk, omitted int32
+	kind                       byte
+}
+type diffPlan struct {
+	rows  []plannedRow
+	hunks []int
+}
+
+const (
+	planMeta byte = iota
+	planContext
+	planSingle
+	planPair
+	planFold
+	planHunk
+	planDetails
+)
+
+func (p *preparedDiff) makePlan(split, fold bool) diffPlan {
+	plan := diffPlan{}
+	hunk := int32(0)
+	add := func(kind byte, left, right, omitted int) {
+		plan.rows = append(plan.rows, plannedRow{int32(left), int32(right), hunk, int32(omitted), kind})
+	}
 	for i := 0; i < len(p.lines); i++ {
 		l := p.lines[i]
 		if l.sign == 0 {
 			if strings.HasPrefix(l.text, "diff --git ") || strings.HasPrefix(l.text, "index ") || strings.HasPrefix(l.text, "--- ") || strings.HasPrefix(l.text, "+++ ") {
 				continue
 			}
-			color := muted
 			if l.hunk {
-				color = cyan
+				hunk++
+				plan.hunks = append(plan.hunks, len(plan.rows))
+				add(planHunk, i, -1, 0)
+				add(planDetails, -1, -1, 0)
+			} else {
+				add(planMeta, i, -1, 0)
 			}
-			rows = append(rows, diffRow{unified: color + l.text + reset, hunk: l.hunk})
 			continue
 		}
 		if l.sign == ' ' && fold {
@@ -270,71 +303,106 @@ func (p *preparedDiff) rows(split bool, horizontal int, fold bool) []diffRow {
 				end++
 			}
 			if end-i > 5 {
-				for _, index := range []int{i, i + 1} {
-					rows = append(rows, contextRow(p.lines[index], split, horizontal))
-				}
-				rows = append(rows, diffRow{unified: muted + fmt.Sprintf("  ⋯ %d unchanged lines · e to expand", end-i-4) + reset, fold: true})
-				for _, index := range []int{end - 2, end - 1} {
-					rows = append(rows, contextRow(p.lines[index], split, horizontal))
-				}
+				add(planContext, i, -1, 0)
+				add(planContext, i+1, -1, 0)
+				add(planFold, -1, -1, end-i-4)
+				add(planContext, end-2, -1, 0)
+				add(planContext, end-1, -1, 0)
 				i = end - 1
 				continue
 			}
 		}
 		if split && (l.sign == '-' || l.sign == '+') {
-			var deleted, added []codeLine
+			var deleted, added []int
 			for i < len(p.lines) && (p.lines[i].sign == '-' || p.lines[i].sign == '+') {
 				if p.lines[i].sign == '-' {
-					deleted = append(deleted, p.lines[i])
+					deleted = append(deleted, i)
 				} else {
-					added = append(added, p.lines[i])
+					added = append(added, i)
 				}
 				i++
 			}
 			i--
 			for j := 0; j < max(len(deleted), len(added)); j++ {
-				row := diffRow{}
+				left, right := -1, -1
 				if j < len(deleted) {
-					row.left = deleted[j].formatted(true, horizontal)
+					left = deleted[j]
 				}
 				if j < len(added) {
-					row.right = added[j].formatted(true, horizontal)
+					right = added[j]
 				}
-				rows = append(rows, row)
+				add(planPair, left, right, 0)
 			}
 			continue
 		}
 		if l.sign == ' ' {
-			rows = append(rows, contextRow(l, split, horizontal))
+			add(planContext, i, -1, 0)
 		} else {
-			rows = append(rows, diffRow{unified: l.formatted(false, horizontal)})
+			add(planSingle, i, -1, 0)
 		}
 	}
-	hunkID := 0
-	background := ""
-	stacked := make([]diffRow, 0, len(rows)+len(p.hunks))
-	for _, row := range rows {
-		row.split = split
-		if row.hunk {
-			hunkID++
-			hunk := p.hunks[hunkID-1]
-			background = hunk.style().background
+	return plan
+}
+func (p *preparedDiff) plan(split, fold bool) diffPlan {
+	shape := 0
+	if split {
+		shape++
+	}
+	if !fold {
+		shape += 2
+	}
+	return p.plans[shape]
+}
+func (p *preparedDiff) rows(split bool, horizontal int, fold bool) []diffRow {
+	return p.rowsRange(split, horizontal, fold, 0, len(p.plan(split, fold).rows))
+}
+func (p *preparedDiff) rowsRange(split bool, horizontal int, fold bool, start, end int) []diffRow {
+	plan := p.plan(split, fold)
+	start = max(0, start)
+	end = min(end, len(plan.rows))
+	rows := make([]diffRow, 0, max(0, end-start))
+	for i := start; i < end; i++ {
+		entry := plan.rows[i]
+		row := diffRow{}
+		switch entry.kind {
+		case planMeta:
+			row.unified = muted + p.lines[entry.left].text + reset
+		case planContext:
+			row = contextRow(p.lines[entry.left], split, horizontal)
+		case planSingle:
+			row.unified = p.lines[entry.left].formatted(false, horizontal)
+		case planPair:
+			if entry.left >= 0 {
+				row.left = p.lines[entry.left].formatted(true, horizontal)
+			}
+			if entry.right >= 0 {
+				row.right = p.lines[entry.right].formatted(true, horizontal)
+			}
+		case planFold:
+			row.unified = muted + fmt.Sprintf("  ⋯ %d unchanged lines · e to expand", entry.omitted) + reset
+			row.fold = true
+		case planHunk:
+			row.unified = cyan + p.lines[entry.left].text + reset
+			row.hunk = true
+			hunk := p.hunks[entry.hunk-1]
 			row.gutter = hunk.gutter()
 			row.compactGutter = hunk.compactGutter()
+		case planDetails:
+			row.hunkDetails = true
+			hunk := p.hunks[entry.hunk-1]
+			row.gutter = hunk.details(" ", "", diffGutterWidth)
+			row.compactGutter = hunk.details(" ", "", compactDiffGutterWidth)
 		}
-		row.hunkID = hunkID
-		row.gutterBackground = background
-		stacked = append(stacked, row)
-		if row.hunk {
-			hunk := p.hunks[hunkID-1]
-			stacked = append(stacked, diffRow{
-				hunkDetails: true, hunkID: hunkID, split: split, gutterBackground: background,
-				gutter: hunk.details(" ", "", diffGutterWidth), compactGutter: hunk.details(" ", "", compactDiffGutterWidth),
-			})
+		row.sourceRow = i
+		row.hunkID = int(entry.hunk)
+		row.split = split
+		if entry.hunk > 0 {
+			row.gutterBackground = p.hunks[entry.hunk-1].style().background
 		}
+		rows = append(rows, row)
 	}
-	sizeDiffGutters(stacked)
-	return stacked
+	sizeDiffGutters(rows)
+	return rows
 }
 func contextRow(l codeLine, split bool, horizontal int) diffRow {
 	if !split {
@@ -343,4 +411,19 @@ func contextRow(l codeLine, split bool, horizontal int) diffRow {
 	r := l
 	r.old = l.new
 	return diffRow{left: l.formatted(true, horizontal), right: r.formatted(true, horizontal)}
+}
+
+// Conservative retained-size estimate; sharing can make actual use smaller.
+func (p *preparedDiff) memoryBytes() int {
+	size := 0
+	for _, line := range p.lines {
+		size += 160 + len(line.text) + len(line.color) + 48*len(line.tokens)
+		for _, token := range line.tokens {
+			size += len(token.Value)
+		}
+	}
+	for _, plan := range p.plans {
+		size += 24*len(plan.rows) + 8*len(plan.hunks)
+	}
+	return size
 }
