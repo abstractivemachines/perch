@@ -66,6 +66,9 @@ type Status struct {
 	// ignored lists paths matching the worktree's Git ignore rules, relative
 	// to it, for source watching. It is not part of the JSON output.
 	ignored []string
+	// noCommits is set when the branch has no commits yet. It is not part of
+	// the JSON output; there, a worktree head of all zeros means the same.
+	noCommits bool
 }
 
 type Change struct {
@@ -92,6 +95,10 @@ func (w Worktree) State() string {
 		return "conflict"
 	case w.Operation != "":
 		return w.Operation
+	case w.Status.noCommits:
+		// Every file is new until the first commit, so "changed" could not tell
+		// an untouched repository from one in use.
+		return "no commits"
 	case w.Status.Dirty():
 		return "changed"
 	default:

@@ -15,7 +15,7 @@ make build
 ./bin/perch --repo /path/to/repo --repo /path/to/another
 ```
 
-The dashboard opens when stdin and stdout are terminals. Piped output defaults to a plain status table. `status --json` emits a versioned snapshot; `watch --json` emits one JSON object per refresh. Errors remain visible, and a failed worktree inspection has a null status rather than appearing clean. A one-shot partial scan, including one interrupted by a signal, exits with status 1; invalid arguments exit with status 2. If UI settings or activity history cannot be saved when the dashboard quits, it prints a warning and still exits with status 0.
+The dashboard opens when stdin and stdout are terminals. Piped output defaults to a plain status table. `status --json` emits a versioned snapshot; `watch --json` emits one JSON object per refresh. Errors remain visible, and a failed worktree inspection has a null status rather than appearing clean. A checkout whose branch has no commits yet (a new repository or an orphan branch) is labeled **no commits** rather than **changed**, in both the dashboard and the status table: Git has nothing to compare against, so every file in it counts as new, and those files still appear in the file list. A one-shot partial scan, including one interrupted by a signal, exits with status 1; invalid arguments exit with status 2. If UI settings or activity history cannot be saved when the dashboard quits, it prints a warning and still exits with status 0.
 
 ## View and navigate
 

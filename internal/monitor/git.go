@@ -555,7 +555,9 @@ func inspectWorktree(ctx context.Context, w *Worktree, configuration bool) {
 		}
 		if strings.HasPrefix(field, "# branch.oid ") {
 			head := strings.TrimPrefix(field, "# branch.oid ")
-			if head != "(initial)" && head != w.Head {
+			// An unborn branch is listed with an all-zero HEAD; status calls it
+			// "(initial)". A real HEAD beside "(initial)" means the ref was deleted.
+			if head != w.Head && !(head == "(initial)" && strings.Trim(w.Head, "0") == "") {
 				w.Error = "HEAD changed during scan; refresh pending"
 				return
 			}

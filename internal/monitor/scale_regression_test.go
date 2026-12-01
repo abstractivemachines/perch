@@ -378,6 +378,21 @@ func TestRenamedFileNamedLikeAStatusHeaderIsNotARace(t *testing.T) {
 	}
 }
 
+// Undoing a first commit deletes the branch ref. A worktree listed with that
+// commit must not be shown as "no commits" beside the stale HEAD.
+func TestDeletedBranchRefAfterInventoryIsARace(t *testing.T) {
+	repo := fixture(t)
+	worktree := Scan(context.Background(), []string{repo}, 1).Repositories[0].Worktrees[0]
+	if strings.Trim(worktree.Head, "0") == "" {
+		t.Fatalf("fixture HEAD not listed: %q", worktree.Head)
+	}
+	gitTest(t, repo, "update-ref", "-d", "HEAD")
+	inspect(context.Background(), &worktree)
+	if !strings.Contains(worktree.Error, "HEAD changed during scan") {
+		t.Fatalf("stale HEAD accepted: state %q, error %q", worktree.State(), worktree.Error)
+	}
+}
+
 func TestGlobalRemoteSettingDoesNotHideLocalOwnership(t *testing.T) {
 	repo := fixture(t)
 	global := filepath.Join(t.TempDir(), "gitconfig")

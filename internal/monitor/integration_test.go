@@ -160,10 +160,69 @@ func TestUnbornRepositoryAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitTest(t, unborn, "init", "-b", "main")
+	gitTest(t, unborn, "config", "user.name", "Fixture")
+	gitTest(t, unborn, "config", "user.email", "fixture@example.test")
+	gitTest(t, unborn, "config", "commit.gpgsign", "false")
+	scan := func(stage string) Worktree {
+		t.Helper()
+		snapshot := Scan(context.Background(), []string{unborn}, 1)
+		if !snapshot.Complete || len(snapshot.Repositories) != 1 {
+			t.Fatalf("%s: %+v", stage, snapshot)
+		}
+		return snapshot.Repositories[0].Worktrees[0]
+	}
+	if wt := scan("empty"); wt.State() != "no commits" {
+		t.Fatalf("empty unborn repository: state %q", wt.State())
+	}
+	// The label changes; the files themselves still list.
 	writeTest(t, filepath.Join(unborn, "new"), "hi")
-	snapshot = Scan(context.Background(), []string{unborn}, 1)
-	if !snapshot.Complete || snapshot.Repositories[0].Worktrees[0].Status.Untracked != 1 {
-		t.Fatalf("unborn: %+v", snapshot)
+	if wt := scan("untracked"); wt.State() != "no commits" || wt.Status.Untracked != 1 || len(wt.Status.Changes) != 1 {
+		t.Fatalf("unborn with a new file: state %q, %+v", wt.State(), wt.Status)
+	}
+	gitTest(t, unborn, "add", "new")
+	if wt := scan("staged"); wt.State() != "no commits" || wt.Status.Staged != 1 || len(wt.Status.Changes) != 1 {
+		t.Fatalf("unborn with a staged file: state %q, %+v", wt.State(), wt.Status)
+	}
+	gitTest(t, unborn, "commit", "-m", "first")
+	if wt := scan("committed"); wt.State() != "clean" {
+		t.Fatalf("after the first commit: state %q", wt.State())
+	}
+	writeTest(t, filepath.Join(unborn, "new"), "edited")
+	if wt := scan("edited"); wt.State() != "changed" {
+		t.Fatalf("after editing a committed file: state %q", wt.State())
+	}
+}
+
+// "No commits" describes a branch, not a repository: an orphan branch in a
+// linked worktree gets it while the main worktree stays clean.
+func TestOrphanBranchHasNoCommits(t *testing.T) {
+	repo := fixture(t)
+	linked := filepath.Join(t.TempDir(), "orphan")
+	gitTest(t, repo, "worktree", "add", "-b", "scratch", linked)
+	gitTest(t, linked, "switch", "--orphan", "fresh")
+	snapshot := Scan(context.Background(), []string{repo}, 1)
+	if !snapshot.Complete || len(snapshot.Repositories) != 1 || len(snapshot.Repositories[0].Worktrees) != 2 {
+		t.Fatalf("orphan worktree: %+v", snapshot)
+	}
+	for _, wt := range snapshot.Repositories[0].Worktrees {
+		want := "clean"
+		if wt.Kind == "linked" {
+			want = "no commits"
+		}
+		if wt.State() != want {
+			t.Fatalf("%s worktree on %q: state %q, want %q", wt.Kind, wt.Branch, wt.State(), want)
+		}
+	}
+}
+
+// A conflict or an operation in progress needs attention first; a cherry-pick
+// onto an orphan branch can leave both beside "no commits".
+func TestNoCommitsYieldsToConflictsAndOperations(t *testing.T) {
+	if got := (Worktree{Status: &Status{noCommits: true, Conflicts: 1}}).State(); got != "conflict" {
+		t.Fatalf("conflict on an unborn branch: state %q", got)
+	}
+	if got := (Worktree{Operation: "cherry-pick", Status: &Status{noCommits: true}}).State(); got != "cherry-pick" {
+		t.Fatalf("operation on an unborn branch: state %q", got)
 	}
 }
 

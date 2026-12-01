@@ -102,6 +102,11 @@ func parseStatus(data []byte) (*Status, error) {
 			}
 			continue
 		case '#':
+			// Git's "No commits yet": the branch has no commit to compare
+			// against, so every file in the worktree is new.
+			if record == "# branch.oid (initial)" {
+				s.noCommits = true
+			}
 			continue
 		default:
 			return nil, fmt.Errorf("unsupported status record")
