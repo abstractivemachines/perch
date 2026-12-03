@@ -6,13 +6,12 @@ A terminal dashboard for watching Git repositories, branches, worktrees, and liv
 
 ## Run
 
-Build with Go 1.26 or later and Git 2.45 or later available on `PATH`:
+Install with Go or Homebrew using the [README instructions](../README.md#try-it), with Git 2.45 or later available on `PATH`:
 
 ```sh
-make build
-./bin/perch                         # dashboard: automatic discovery under home
-./bin/perch --root "$HOME/src"       # restrict discovery to src
-./bin/perch --repo /path/to/repo --repo /path/to/another
+perch                         # dashboard: automatic discovery under home
+perch --root "$HOME/src"       # restrict discovery to src
+perch --repo /path/to/repo --repo /path/to/another
 ```
 
 The dashboard opens when stdin and stdout are terminals. Piped output defaults to a plain status table. `status --json` emits a versioned snapshot; `watch --json` emits one JSON object per refresh. Errors remain visible, and a failed worktree inspection has a null status rather than appearing clean. A checkout whose branch has no commits yet (a new repository or an orphan branch) is labeled **no commits** rather than **changed**, in both the dashboard and the status table: Git has nothing to compare against, so every file in it counts as new, and those files still appear in the file list. A one-shot partial scan, including one interrupted by a signal, exits with status 1; invalid arguments exit with status 2. If UI settings or activity history cannot be saved when the dashboard quits, it prints a warning and still exits with status 0.

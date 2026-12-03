@@ -16,13 +16,32 @@ It only watches. Perch never commits, pushes, fetches or changes your files, and
 
 ## Try it
 
-You'll need **Go 1.26+**, **Git 2.45+** and `make`; Perch is tested on macOS and Linux. Two optional extras: a [Nerd Font](https://www.nerdfonts.com/) in your terminal (without one, the icons show up as boxes), and the GitHub CLI (`gh`), signed in, so Perch can tell your repos apart from everyone else's.
+Perch is tested on macOS and Linux and needs **Git 2.45+**. Choose either installation option below.
+
+### Install with Go
+
+With **Go 1.26+** installed:
 
 ```sh
-git clone https://github.com/abstractivemachines/perch.git
-cd perch
-make build
-./bin/perch
+go install github.com/abstractivemachines/perch/cmd/perch@latest
+```
+
+Make sure Go's binary directory is on your `PATH`: `$(go env GOPATH)/bin` (usually `~/go/bin`), or the directory in `go env GOBIN` if you've set one.
+
+### Install with Homebrew
+
+```sh
+brew install abstractivemachines/tap/perch
+```
+
+Homebrew installs Go to build Perch and Git to run it.
+
+### Run it
+
+Two optional extras: a [Nerd Font](https://www.nerdfonts.com/) in your terminal (without one, the icons show up as boxes), and the GitHub CLI (`gh`), signed in, so Perch can tell your repos apart from everyone else's.
+
+```sh
+perch
 ```
 
 Perch opens right away and scans your home folder, with a progress bar at the top while it searches. Now edit a file in one of your repos: a moment later that repo jumps to the top of the list with a fresh dot. Select it and your change is right there in the diff.
@@ -32,8 +51,8 @@ Don't see a repo, or it shows up without a diff? Press `a` to show everything, o
 Want a quicker start or a narrower view? Point Perch at just the folders you care about:
 
 ```sh
-./bin/perch --root ~/src                      # only look under ~/src
-./bin/perch --repo ~/src/app --repo ~/src/api # just these repos
+perch --root ~/src                          # only look under ~/src
+perch --repo ~/src/app --repo ~/src/api      # just these repos
 ```
 
 ## Finding your way around
@@ -63,12 +82,12 @@ Your layout, filters and sort order are remembered between runs.
 Perch also has a plain mode for scripts and quick checks:
 
 ```sh
-./bin/perch status          # a table of worktrees and their state
-./bin/perch status --json   # the same, as JSON
-./bin/perch watch --json    # a snapshot now, then a new one whenever something changes
+perch status          # a table of worktrees and their state
+perch status --json   # the same, as JSON
+perch watch --json    # a snapshot now, then a new one whenever something changes
 ```
 
-Run inside a repo, these look at just that repo and its worktrees; anywhere else, they scan your home folder like the dashboard does. If you pipe `./bin/perch` somewhere without a command, you get the `status` table instead of the dashboard.
+Run inside a repo, these look at just that repo and its worktrees; anywhere else, they scan your home folder like the dashboard does. If you pipe `perch` somewhere without a command, you get the `status` table instead of the dashboard.
 
 Two flags worth knowing:
 
@@ -86,9 +105,15 @@ Want the full details on every view, key, flag and limit? See the [reference](do
 
 ## Contributing
 
+To build from a checkout, you'll need **Go 1.26+**, **Git 2.45+** and `make`:
+
 ```sh
+mkdir -p "$HOME/src/abstractivemachines"
+git clone https://github.com/abstractivemachines/perch.git "$HOME/src/abstractivemachines/perch"
+cd "$HOME/src/abstractivemachines/perch"
 make check   # tests with the race detector, plus go vet
 make build   # builds ./bin/perch
+./bin/perch
 ```
 
 The code is split in two: `internal/monitor` talks to Git and the filesystem, and `internal/ui` is the terminal app, built on Bubble Tea.
