@@ -22,8 +22,9 @@ func repositoryName(repo monitor.Repository) string {
 	return filepath.Base(repositoryPath(repo))
 }
 
-// worktreeDescription keeps the Git kind explicit and reserves room for status
-// when a long branch name has to be shortened.
+// worktreeDescription keeps the Git kind explicit and reserves room for the
+// state, then the activity age: a long branch name shrinks to 12 cells before
+// the age is dropped, or long branch names would hide the row's activity.
 func (m model) worktreeDescription(repo monitor.Repository, index, width int, compact bool) string {
 	w := repo.Worktrees[index]
 	kind := worktreeKind(repo, index)
@@ -58,12 +59,17 @@ func (m model) worktreeDescription(repo monitor.Repository, index, width int, co
 	}
 	branch = safe(branch)
 	budget := width - ansi.StringWidth(lead+suffix)
+	floor := min(12, ansi.StringWidth(branch))
+	if w.Detached {
+		floor = ansi.StringWidth(branch) // the hash is all that identifies the checkout
+	}
+	if age := m.activityLabel(w.Path); !repo.InventoryOnly && age != "" && budget-ageRoom(age) >= floor {
+		suffix += " · " + age
+		budget -= ageRoom(age)
+	}
 	text := lead + branch + suffix
 	if budget >= min(4, ansi.StringWidth(branch)) {
 		text = lead + ansi.Truncate(branch, max(0, budget), "…") + suffix
-	}
-	if age := m.activityLabel(w.Path); !repo.InventoryOnly && age != "" && ansi.StringWidth(text+" · "+age) <= width {
-		text += " · " + age
 	}
 	return ansi.Truncate(text, max(0, width), "…")
 }

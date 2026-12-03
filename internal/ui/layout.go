@@ -375,17 +375,14 @@ func (m model) formatFileEntries(lines []listLine, width int) {
 		// so a tight row drops its counts before its age.
 		remaining := max(0, width-listGutterWidth-ansi.StringWidth(lead))
 		shortest := min(12, ansi.StringWidth(name))
-		suffix := ""
-		if age != "" {
-			suffix = " · " + age
+		suffix, room := "", 0
+		if age != "" && remaining-ageRoom(age) >= shortest {
+			suffix, room = " · "+age, ageRoom(age)
 		}
-		if remaining-ansi.StringWidth(suffix) < shortest {
-			suffix = ""
-		}
-		if remaining-ansi.StringWidth(counts+suffix) < shortest {
+		if remaining-room-ansi.StringWidth(counts) < shortest {
 			counts = ""
 		}
-		text := lead + tail(name, max(0, remaining-ansi.StringWidth(counts+suffix))) + counts
+		text := lead + tail(name, max(0, remaining-room-ansi.StringWidth(counts))) + counts
 		if suffix != "" && i != m.file {
 			suffix = muted + suffix + reset
 		}

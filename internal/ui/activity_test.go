@@ -297,7 +297,8 @@ func TestActivityResolvesSourceAliasesAndBoundsBurstStorage(t *testing.T) {
 
 // Activity is the dashboard's purpose: a tight file row gives up its
 // addition/deletion counts before its age, and its age before the filename's
-// 12-cell floor (an ellipsis and its last 11 characters).
+// 12-cell floor (an ellipsis and its last 11 characters). The age's room is
+// the widest age of its unit, ` · 59m ago`, one cell more than ` · 1m ago`.
 func TestTightFileRowsKeepTheAgeBeforeCounts(t *testing.T) {
 	m := testModel()
 	name := "a-long-file-name-for-the-tight-row-check.md"
@@ -317,13 +318,14 @@ func TestTightFileRowsKeepTheAgeBeforeCounts(t *testing.T) {
 		t.Fatalf("%s missing at width %d", file, width)
 		return ""
 	}
+	// At width 28 the name has 18 cells: its floor plus the 6-cell counts.
 	const floor = " …ow-check.md "
 	for _, tc := range []struct {
 		width            int
 		counts, age, min bool
 	}{
-		{27, false, false, false}, {28, true, false, true}, {30, true, false, false},
-		{31, false, true, true}, {36, false, true, false}, {37, true, true, true}, {100, true, true, false},
+		{27, false, false, false}, {28, true, false, true}, {31, true, false, false},
+		{32, false, true, true}, {37, false, true, false}, {38, true, true, true}, {100, true, true, false},
 	} {
 		text := ansi.Strip(row(tc.width, "check.md"))
 		if strings.Contains(text, "+9 −0") != tc.counts || strings.Contains(text, "· 1m ago") != tc.age || strings.Contains(text, floor) != tc.min || !strings.Contains(text, "check.md") {
@@ -332,5 +334,71 @@ func TestTightFileRowsKeepTheAgeBeforeCounts(t *testing.T) {
 	}
 	if line := row(100, "b.md"); !strings.Contains(line, muted+" · 1m ago") {
 		t.Fatalf("an unselected row's age is not muted: %q", line)
+	}
+	for _, age := range []time.Duration{5 * time.Second, 15 * time.Second, 3 * time.Minute, 15 * time.Minute} {
+		m.activity[filepath.Join(w.Path, name)] = now.Add(-age)
+		if text := ansi.Strip(row(32, "check.md")); !strings.Contains(text, floor+"· ") {
+			t.Fatalf("age %s: the row reflowed or lost its age: %q", age, text)
+		}
+	}
+}
+
+func TestTightWorktreeRowsKeepTheAgeBeforeTheBranch(t *testing.T) {
+	m := testModel()
+	branch := "feature/a-long-branch-name-for-the-row"
+	repo := &m.snapshot.Repositories[0]
+	repo.Worktrees = append(repo.Worktrees,
+		monitor.Worktree{Path: "/repo-linked", Branch: branch, Status: &monitor.Status{Unstaged: 1}},
+		monitor.Worktree{Path: "/repo-short", Branch: "fix-it", Status: &monitor.Status{Unstaged: 1}},
+		monitor.Worktree{Path: "/repo-detached", Detached: true, Head: "0123456789abcdef", Status: &monitor.Status{Unstaged: 1}})
+	now := time.Now()
+	m.clock = now
+	m.activity = map[string]time.Time{"/repo-linked": now.Add(-time.Minute), "/repo-short": now.Add(-time.Minute), "/repo-detached": now.Add(-time.Minute)}
+	lead := ansi.StringWidth("[linked] " + branchIcon + " ")
+	state, room, floor := ansi.StringWidth(" · changed"), ansi.StringWidth(" · 59m ago"), 12
+	for _, tc := range []struct {
+		index, width int
+		branch       string
+		state, age   bool
+	}{
+		// Below 4 cells for the branch, the state is cut instead.
+		{1, lead + state + 3, branch[:state+2] + "…", false, false},
+		{1, lead + state + 4, branch[:3] + "…", true, false},
+		{1, lead + state + room + floor - 1, branch[:room+floor-2] + "…", true, false},
+		{1, lead + state + room + floor, branch[:floor-1] + "…", true, true},
+		{1, lead + state + room + len(branch) - 1, branch[:len(branch)-2] + "…", true, true},
+		{1, lead + state + room + len(branch), branch, true, true},
+		// A branch shorter than the floor is never shortened for the age.
+		{2, lead + state + room + len("fix-it") - 1, "fix-it", true, false},
+		{2, lead + state + room + len("fix-it"), "fix-it", true, true},
+		// A detached checkout keeps its whole hash.
+		{3, lead + state + room + len("detached 01234567") - 1, "detached 01234567", true, false},
+		{3, lead + state + room + len("detached 01234567"), "detached 01234567", true, true},
+	} {
+		text := m.worktreeDescription(*repo, tc.index, tc.width, false)
+		if ansi.StringWidth(text) > tc.width || !strings.Contains(text, " "+tc.branch) || strings.Contains(text, " · changed") != tc.state || strings.Contains(text, " · 1m ago") != tc.age {
+			t.Fatalf("row %d width %d: want branch %q state=%t age=%t, got %q", tc.index, tc.width, tc.branch, tc.state, tc.age, text)
+		}
+	}
+	// The branch keeps its cut while the age ticks within a unit.
+	for _, tc := range []struct {
+		ages  []time.Duration
+		room  int
+		label string
+	}{
+		{[]time.Duration{5 * time.Second, 15 * time.Second, 3 * time.Minute, 15 * time.Minute}, room, "ago"},
+		{[]time.Duration{time.Hour, time.Hour + time.Minute, 11*time.Hour + 59*time.Minute}, ansi.StringWidth(" · 11h 59m ago"), "h"},
+	} {
+		for _, age := range tc.ages {
+			m.activity["/repo-linked"] = now.Add(-age)
+			text := m.worktreeDescription(*repo, 1, lead+state+tc.room+floor, false)
+			if !strings.Contains(text, " "+branch[:floor-1]+"… · changed · ") || !strings.HasSuffix(text, " ago") || !strings.Contains(text, tc.label) {
+				t.Fatalf("age %s: the row reflowed or lost its age: %q", age, text)
+			}
+		}
+	}
+	repo.InventoryOnly = true
+	if text := m.worktreeDescription(*repo, 1, 200, false); strings.Contains(text, "ago") {
+		t.Fatalf("an inventory-only row shows an age: %q", text)
 	}
 }

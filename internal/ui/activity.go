@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/abstractivemachines/perch/internal/monitor"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const activityWindow = 12 * time.Hour
@@ -479,6 +480,16 @@ func (m model) activityTimeLabel(at time.Time) string {
 		return ""
 	}
 	return elapsedAge(m.activityNow(), at, activityAgeWindow)
+}
+
+// ageRoom is the width a row reserves for " · " and an age label: the widest
+// label of its unit, or the age blinks out and the name beside it reflows as
+// the digits change.
+func ageRoom(age string) int {
+	if strings.Contains(age, "h") {
+		return ansi.StringWidth(" · 11h 59m ago")
+	}
+	return ansi.StringWidth(" · 59m ago")
 }
 
 func elapsedAge(now, at time.Time, window time.Duration) string {
