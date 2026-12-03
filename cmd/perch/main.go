@@ -43,6 +43,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	flags := flag.NewFlagSet("perch", flag.ContinueOnError)
 	flags.SetOutput(errOut)
+	showVersion := flags.Bool("version", false, "print the version and exit")
 	var repos paths
 	var roots paths
 	flags.Var(&repos, "repo", "select a repository explicitly; repeat for multiple repositories")
@@ -64,6 +65,13 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if flags.NArg() != 0 {
 		fmt.Fprintln(errOut, "Unexpected arguments; pass paths with --repo.")
 		return 2
+	}
+	if *showVersion {
+		if _, err := fmt.Fprintf(out, "perch %s\n", version); err != nil {
+			fmt.Fprintln(errOut, err)
+			return 1
+		}
+		return 0
 	}
 	if *workers < 1 || *workers > 32 || (*interval != 0 && (*interval < 250*time.Millisecond || *interval > time.Hour)) {
 		fmt.Fprintln(errOut, "Use --workers 1–32 and --interval 0 (no polling), or between 250ms and 1h.")

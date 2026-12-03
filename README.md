@@ -36,6 +36,8 @@ brew install abstractivemachines/tap/perch
 
 Homebrew installs Go to build Perch and Git to run it.
 
+Check your installed version with `perch --version`.
+
 ### Run it
 
 Two optional extras: a [Nerd Font](https://www.nerdfonts.com/) in your terminal (without one, the icons show up as boxes), and the GitHub CLI (`gh`), signed in, so Perch can tell your repos apart from everyone else's.

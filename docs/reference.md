@@ -6,6 +6,8 @@ A terminal dashboard for watching Git repositories, branches, worktrees, and liv
 
 ## Run
 
+`perch --version` prints the installed version and exits without scanning repositories or checking GitHub. `perch --help` lists the available flags.
+
 Install with Go or Homebrew using the [README instructions](../README.md#try-it), with Git 2.45 or later available on `PATH`:
 
 ```sh
@@ -152,6 +154,8 @@ Git reads system, global, local, included, and worktree configuration. The confi
 make check
 make build
 ```
+
+The CLI version lives in `cmd/perch/version.go`, so all installation methods report the same version. For a release, update it, run `make check`, tag the commit as `vX.Y.Z`, and update the Homebrew tap's source URL and checksum to that tag.
 
 `internal/monitor` owns Git subprocesses, NUL-delimited parsing, repository discovery, configuration, filesystem notifications, and diff loading. Concurrent worktree inspections are bounded by `--workers` (default 4). `internal/ui` owns terminal state in Bubble Tea's event loop. There are no agent integrations, network services, or persistent application database.
 
