@@ -29,6 +29,47 @@ type preparedDiff struct {
 	gutterWide, gutterCompact int
 }
 
+// hunkFingerprints counts and fingerprints each hunk of a patch. Displayed
+// previews and background baselines both use it: if their fingerprints
+// differed, every hunk would look new on the first view after a baseline.
+func hunkFingerprints(text string) []diffHunk {
+	var hunks []diffHunk
+	inside := false
+	hash := hmac.New(sha256.New, fingerprintKey())
+	finish := func() {
+		if inside {
+			copy(hunks[len(hunks)-1].fingerprint[:], hash.Sum(nil))
+		}
+		hash.Reset()
+	}
+	for _, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if strings.HasPrefix(raw, "diff --git ") {
+			finish()
+			inside = false
+		}
+		if strings.HasPrefix(raw, "@@ ") {
+			finish()
+			hunks = append(hunks, diffHunk{})
+			inside = true
+			continue
+		}
+		if !inside || (!strings.HasPrefix(raw, "+") && !strings.HasPrefix(raw, "-") && !strings.HasPrefix(raw, "\\ No newline")) {
+			continue
+		}
+		// Ignore ranges and context: line shifts alone do not mean a hunk
+		// changed. Hash raw patch text before terminal escaping or lexing.
+		hash.Write([]byte(raw))
+		hash.Write([]byte{'\n'})
+		if raw[0] == '+' {
+			hunks[len(hunks)-1].added++
+		} else if raw[0] == '-' {
+			hunks[len(hunks)-1].deleted++
+		}
+	}
+	finish()
+	return hunks
+}
+
 // Parse and lex once in the asynchronous diff command, never on each animation
 // frame or mouse move. Highlight the old/new hunk fragments independently.
 func prepareDiff(text, name string) *preparedDiff {
@@ -54,24 +95,15 @@ func prepareDiff(text, name string) *preparedDiff {
 			p.gutterCompact = max(p.gutterCompact, ansi.StringWidth(hunk.compactGutter()), ansi.StringWidth(hunk.details(" ", "", compactDiffGutterWidth)))
 		}
 	}()
+	p.hunks = hunkFingerprints(text)
 	inside := false
 	old, new := 0, 0
-	hash := hmac.New(sha256.New, fingerprintKey())
-	finishHunk := func() {
-		if inside {
-			copy(p.hunks[len(p.hunks)-1].fingerprint[:], hash.Sum(nil))
-		}
-		hash.Reset()
-	}
 	for _, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		l := codeLine{text: safe(raw), start: -1, end: -1}
 		if strings.HasPrefix(raw, "diff --git ") {
-			finishHunk()
 			inside = false
 		}
 		if strings.HasPrefix(raw, "@@ ") {
-			finishHunk()
-			p.hunks = append(p.hunks, diffHunk{})
 			f := strings.Fields(raw)
 			if len(f) >= 3 {
 				old, new = rangeStart(f[1]), rangeStart(f[2])
@@ -90,21 +122,8 @@ func prepareDiff(text, name string) *preparedDiff {
 				new++
 			}
 		}
-		if inside && (l.sign == '+' || l.sign == '-' || strings.HasPrefix(raw, "\\ No newline")) {
-			// Ignore ranges and context: line shifts alone do not mean a hunk
-			// changed. Hash raw patch text before terminal escaping or lexing.
-			hash.Write([]byte(raw))
-			hash.Write([]byte{'\n'})
-			hunk := &p.hunks[len(p.hunks)-1]
-			if l.sign == '+' {
-				hunk.added++
-			} else if l.sign == '-' {
-				hunk.deleted++
-			}
-		}
 		p.lines = append(p.lines, l)
 	}
-	finishHunk()
 	for i := 0; i < len(p.lines); i++ {
 		if p.lines[i].sign != '-' && p.lines[i].sign != '+' {
 			continue

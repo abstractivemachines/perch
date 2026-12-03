@@ -122,6 +122,10 @@ type model struct {
 	prepared                                        *preparedDiff
 	diffKey                                         diffKey
 	hunkHistory                                     map[diffKey]hunkHistory
+	baselinePaths                                   map[string]bool       // activity awaiting a background hunk baseline
+	freshHunks                                      map[diffKey]time.Time // newly changed files whose first observation times every hunk
+	baselinePending                                 map[baselineFile]bool // changed files awaiting a background diff
+	baselineBusy                                    bool                  // a background batch is running
 	history                                         bool
 	historyHours, historyIndex                      int
 	historyMessage, historyPath, historyError       string
@@ -559,6 +563,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applySnapshot(msg.result, msg.manual)
 	case snapshotMsg:
 		return m.applySnapshot(monitor.RefreshResult{Snapshot: monitor.Snapshot(msg), Full: true, UpdateWatches: true}, false)
+	case baselineMsg:
+		m.acceptBaselines(msg)
+		return m, m.dispatchBaselines()
 	case diffMsg:
 		if msg.generation != m.generation {
 			return m, nil
@@ -1113,8 +1120,8 @@ func (m model) infoLines() []string {
 			"          j/k scrolls, s comparison, v layout, e context, n/p hunks.",
 			"          Esc closes the preview; Esc again returns to the dashboard.",
 			" Diff hunks: → added on right · ← removed from left · ↔ replaced",
-			" Hunk dots/times track changed patch content since the previous view.",
-			" First view establishes a baseline; arrows are indicators, not actions.",
+			" Hunk dots/times show when Perch saw a hunk change, including off-screen files.",
+			" A file already changed when first seen starts untimed; arrows are not actions.",
 			" Repository/directory markers include activity in their children.",
 			" Based on observed file events and Git changes during this session.",
 			" Startup inventory and old modification times do not count as activity.",
@@ -1211,7 +1218,11 @@ func (m model) applySnapshot(result monitor.RefreshResult, manual bool) (tea.Mod
 	if result.Affects(updated.statsOther.path) {
 		updated.statsOther = statsSide{}
 	}
-	return updated, cmd
+	var baselines tea.Cmd
+	if updated.snapshot.ObservedAt != m.snapshot.ObservedAt || updated.snapshot.Cached != m.snapshot.Cached {
+		baselines = updated.queueBaselines(m.snapshot)
+	}
+	return updated, tea.Batch(cmd, baselines)
 }
 
 func (m model) applyRefreshResult(result monitor.RefreshResult, manual bool) (tea.Model, tea.Cmd) {

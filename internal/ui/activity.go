@@ -349,6 +349,7 @@ func (m *model) mergeActivity(paths map[string]bool) {
 		m.activity[path] = m.clock
 	}
 	m.pruneActivity()
+	m.noteBaselinePaths(paths)
 }
 
 func (m *model) pruneActivity() {

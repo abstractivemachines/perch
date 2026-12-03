@@ -107,18 +107,37 @@ func sizeDiffGutters(rows []diffRow, minimums ...int) {
 }
 
 func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
-	if key.worktree == "" || key.path == "" || m.snapshot.Cached || m.inventoryOnly() {
+	if m.inventoryOnly() {
+		return
+	}
+	m.observeHunkList(key, prepared.hunks, time.Time{})
+}
+
+// observeHunkList records a diff's hunks. A hunk not seen before is timed
+// only against an earlier observation, or when the file is marked fresh (it
+// had no changes before, so every hunk is new); a first view is a baseline.
+// read is when a background diff was read, zero for one read just now; a
+// background read is timed even if the dashboard paused since.
+func (m *model) observeHunkList(key diffKey, hunks []diffHunk, read time.Time) {
+	if key.worktree == "" || key.path == "" || m.snapshot.Cached {
 		return
 	}
 	m.hunkHistory = maps.Clone(m.hunkHistory)
 	if m.hunkHistory == nil {
 		m.hunkHistory = map[diffKey]hunkHistory{}
 	}
-	if len(prepared.hunks) > diffHunkLimit {
+	if len(hunks) > diffHunkLimit {
 		delete(m.hunkHistory, key)
 		return
 	}
 	previous, known := m.hunkHistory[key]
+	// The diff pane and a background baseline race for a newly changed file;
+	// whichever observes it first must still time every hunk.
+	_, fresh := m.freshHunks[key]
+	if fresh {
+		m.freshHunks = maps.Clone(m.freshHunks)
+		delete(m.freshHunks, key)
+	}
 	// A fingerprint may occur more than once; consume matches individually so
 	// adding an identical hunk does not reset or duplicate an older timestamp.
 	prior := map[[32]byte][]time.Time{}
@@ -126,13 +145,17 @@ func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
 		prior[hunk.fingerprint] = append(prior[hunk.fingerprint], hunk.at)
 	}
 	now := m.advanceClock(wallNow())
-	next := hunkHistory{seen: now, hunks: make([]observedHunk, len(prepared.hunks))}
-	for i, hunk := range prepared.hunks {
+	live := !m.paused
+	if !read.IsZero() {
+		now, live = read, true
+	}
+	next := hunkHistory{seen: now, hunks: make([]observedHunk, len(hunks))}
+	for i, hunk := range hunks {
 		at := time.Time{}
 		if matches := prior[hunk.fingerprint]; len(matches) > 0 {
 			at = matches[0]
 			prior[hunk.fingerprint] = matches[1:]
-		} else if known && !m.paused && !m.snapshot.Cached {
+		} else if (known || fresh) && live {
 			at = now
 		}
 		next.hunks[i] = observedHunk{hunk.fingerprint, at}
@@ -145,13 +168,23 @@ func (m *model) observeHunks(key diffKey, prepared *preparedDiff) {
 	for _, history := range m.hunkHistory {
 		count += len(history.hunks)
 	}
+	// Background baselines must not evict the selected worktree's comparisons:
+	// their times would vanish and their next view would start untimed.
+	kept := map[diffKey]bool{key: true, m.diffKey: true, m.historyPreview.section.key: true}
+	for _, section := range m.stream {
+		kept[section.key] = true
+	}
 	for len(m.hunkHistory) > diffHistoryLimit || count > diffHunkLimit {
 		var oldest diffKey
 		var oldestAt time.Time
+		found := false
 		for candidate, history := range m.hunkHistory {
-			if candidate != key && (oldestAt.IsZero() || history.seen.Before(oldestAt)) {
-				oldest, oldestAt = candidate, history.seen
+			if !kept[candidate] && (!found || history.seen.Before(oldestAt)) {
+				oldest, oldestAt, found = candidate, history.seen, true
 			}
+		}
+		if !found {
+			break
 		}
 		count -= len(m.hunkHistory[oldest].hunks)
 		delete(m.hunkHistory, oldest)
