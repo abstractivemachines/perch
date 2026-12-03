@@ -371,18 +371,25 @@ func (m model) formatFileEntries(lines []listLine, width int) {
 			fileGlyph = icon.color + fileGlyph + reset
 		}
 		lead := fileStatusGlyphs(c) + " " + nameIndent + fileGlyph + " "
+		// The name keeps at least 12 cells; activity is the dashboard's purpose,
+		// so a tight row drops its counts before its age.
 		remaining := max(0, width-listGutterWidth-ansi.StringWidth(lead))
-		if remaining-ansi.StringWidth(counts) < min(12, ansi.StringWidth(name)) {
+		shortest := min(12, ansi.StringWidth(name))
+		suffix := ""
+		if age != "" {
+			suffix = " · " + age
+		}
+		if remaining-ansi.StringWidth(suffix) < shortest {
+			suffix = ""
+		}
+		if remaining-ansi.StringWidth(counts+suffix) < shortest {
 			counts = ""
 		}
-		text := lead + tail(name, max(0, remaining-ansi.StringWidth(counts))) + counts
-		if age != "" && ansi.StringWidth(text+" · "+age) <= width-listGutterWidth {
-			if i == m.file {
-				text += " · " + age
-			} else {
-				text += muted + " · " + age + reset
-			}
+		text := lead + tail(name, max(0, remaining-ansi.StringWidth(counts+suffix))) + counts
+		if suffix != "" && i != m.file {
+			suffix = muted + suffix + reset
 		}
+		text += suffix
 		lines[k].text = m.listRow(text, at, i == m.file, 0, width)
 	}
 }

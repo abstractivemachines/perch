@@ -294,3 +294,43 @@ func TestActivityResolvesSourceAliasesAndBoundsBurstStorage(t *testing.T) {
 		t.Fatal("full budget stopped recording new activity")
 	}
 }
+
+// Activity is the dashboard's purpose: a tight file row gives up its
+// addition/deletion counts before its age, and its age before the filename's
+// 12-cell floor (an ellipsis and its last 11 characters).
+func TestTightFileRowsKeepTheAgeBeforeCounts(t *testing.T) {
+	m := testModel()
+	name := "a-long-file-name-for-the-tight-row-check.md"
+	w := &m.snapshot.Repositories[0].Worktrees[0]
+	w.Status.Changes = []monitor.Change{{Path: name, Index: ".", Worktree: "M", Kind: "tracked"}, {Path: "b.md", Index: ".", Worktree: "M", Kind: "tracked"}}
+	m.statsPath, m.stats = w.Path, map[string]monitor.FileStat{name: {Added: 9}}
+	now := time.Now()
+	m.clock = now
+	m.activity = map[string]time.Time{filepath.Join(w.Path, name): now.Add(-time.Minute), filepath.Join(w.Path, "b.md"): now.Add(-time.Minute)}
+	row := func(width int, file string) string {
+		t.Helper()
+		for _, line := range m.fileLines(5, width) {
+			if strings.Contains(ansi.Strip(line), file) {
+				return line
+			}
+		}
+		t.Fatalf("%s missing at width %d", file, width)
+		return ""
+	}
+	const floor = " …ow-check.md "
+	for _, tc := range []struct {
+		width            int
+		counts, age, min bool
+	}{
+		{27, false, false, false}, {28, true, false, true}, {30, true, false, false},
+		{31, false, true, true}, {36, false, true, false}, {37, true, true, true}, {100, true, true, false},
+	} {
+		text := ansi.Strip(row(tc.width, "check.md"))
+		if strings.Contains(text, "+9 −0") != tc.counts || strings.Contains(text, "· 1m ago") != tc.age || strings.Contains(text, floor) != tc.min || !strings.Contains(text, "check.md") {
+			t.Fatalf("width %d: want counts=%t age=%t name at its floor=%t, got %q", tc.width, tc.counts, tc.age, tc.min, text)
+		}
+	}
+	if line := row(100, "b.md"); !strings.Contains(line, muted+" · 1m ago") {
+		t.Fatalf("an unselected row's age is not muted: %q", line)
+	}
+}
