@@ -429,17 +429,20 @@ func scanWithPolicy(ctx context.Context, paths []string, workers int, progress R
 }
 
 func readRepositoryMetadata(ctx context.Context, repo *Repository) {
+	// List worktrees first: a repository reached through a linked worktree is
+	// anchored on its main checkout, and its configuration is read there.
+	data, listErr := git(ctx, repo.Path, "worktree", "list", "--porcelain", "-z")
+	if listErr == nil {
+		repo.Worktrees, listErr = parseWorktrees(data)
+	}
+	repo.Path = mainCheckout(*repo)
 	var err error
 	repo.Config, err = readConfig(ctx, repo.Path)
 	if err != nil {
 		repo.Errors = append(repo.Errors, err.Error())
 	}
-	data, err := git(ctx, repo.Path, "worktree", "list", "--porcelain", "-z")
-	if err == nil {
-		repo.Worktrees, err = parseWorktrees(data)
-	}
-	if err != nil {
-		repo.Errors = append(repo.Errors, err.Error())
+	if listErr != nil {
+		repo.Errors = append(repo.Errors, listErr.Error())
 	}
 	data, err = git(ctx, repo.Path, "for-each-ref", "--sort=refname", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)%00%(committerdate:iso-strict)%00%(subject)", "refs/heads/")
 	if err == nil {
@@ -448,6 +451,33 @@ func readRepositoryMetadata(ctx context.Context, repo *Repository) {
 	if err != nil {
 		repo.Errors = append(repo.Errors, err.Error())
 	}
+}
+
+// mainCheckout is the path a repository is anchored on. A scan that reached it
+// through a linked worktree moves to the main worktree (or bare repository)
+// Git lists first. A scan keeps the first checkout in path order, and
+// ~/src/.worktrees/... sorts before ~/src/<repo>: anchored on a linked
+// worktree, a repository lost its identity, and with it every other worktree,
+// when that checkout was removed. Any other path is kept as given, because an
+// explicit selection is matched against it: a subdirectory (perch status run
+// from one), a container holding a .git file, a different letter case.
+// Submodules and --separate-git-dir checkouts list their Git directory as the
+// main worktree, which is no checkout to anchor on.
+func mainCheckout(repo Repository) string {
+	if len(repo.Worktrees) < 2 {
+		return repo.Path
+	}
+	main := repo.Worktrees[0]
+	if !main.Bare && canonicalPath(main.Path) == canonicalPath(repo.CommonDir) {
+		return repo.Path
+	}
+	scanned := canonicalPath(repo.Path)
+	for _, w := range repo.Worktrees[1:] {
+		if canonicalPath(w.Path) == scanned {
+			return main.Path
+		}
+	}
+	return repo.Path
 }
 
 // forEachParallel calls fn for each index below n on at most workers (1–32)

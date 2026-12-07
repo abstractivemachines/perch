@@ -293,52 +293,135 @@ func RefreshIncremental(ctx context.Context, previous Snapshot, request RefreshR
 		var inspectPaths []string
 		originalKeys := map[string]string{}
 		remove := map[string]bool{}
+		// gone holds checkouts a scan found missing, so a rescan picks another.
+		gone := map[string]bool{}
+		// candidate picks a checkout to rescan repo from: its own path while
+		// that exists, else any of its worktrees that still does.
+		candidate := func(repo Repository) string {
+			if _, err := os.Stat(repo.Path); !gone[repo.Path] && !os.IsNotExist(err) {
+				return repo.Path
+			}
+			for _, w := range repo.Worktrees {
+				if info, err := os.Stat(w.Path); !gone[w.Path] && err == nil && info.IsDir() {
+					return w.Path
+				}
+			}
+			return ""
+		}
+		// An explicitly selected repository with nothing left on disk keeps
+		// its error visible; any other is dropped.
+		explicit := func(repo Repository) bool {
+			for _, path := range paths {
+				if canonicalPath(path) == canonicalPath(repo.Path) {
+					return true
+				}
+				for _, w := range repo.Worktrees {
+					if canonicalPath(path) == canonicalPath(w.Path) {
+						return true
+					}
+				}
+			}
+			return false
+		}
 		for _, repo := range s.Repositories {
 			if !repos[repo.Path] {
 				continue
 			}
 			delete(repos, repo.Path)
-			candidate := repo.Path
-			if _, err := os.Stat(candidate); os.IsNotExist(err) {
-				candidate = ""
-				for _, w := range repo.Worktrees {
-					if info, err := os.Stat(w.Path); err == nil && info.IsDir() {
-						candidate = w.Path
-						break
-					}
-				}
-				if candidate == "" {
-					explicit := false
-					for _, path := range paths {
-						explicit = explicit || canonicalPath(path) == canonicalPath(repo.Path)
-						for _, w := range repo.Worktrees {
-							explicit = explicit || canonicalPath(path) == canonicalPath(w.Path)
-						}
-					}
-					if explicit {
-						candidate = repo.Path
-					} else {
-						remove[repositoryKey(repo)] = true
-						continue
-					}
-				}
+			path := candidate(repo)
+			if path == "" && explicit(repo) {
+				path = repo.Path
 			}
-			inspectPaths = append(inspectPaths, candidate)
-			originalKeys[candidate] = repositoryKey(repo)
+			if path == "" {
+				remove[repositoryKey(repo)] = true
+				continue
+			}
+			inspectPaths = append(inspectPaths, path)
+			originalKeys[path] = repositoryKey(repo)
 		}
 		for path := range repos {
 			inspectPaths = append(inspectPaths, path)
 		}
 		slices.Sort(inspectPaths)
-		fresh := scanWithPolicy(ctx, inspectPaths, workers, progress, ownershipPolicy(ctx, paths, identity, owned))
-		for _, repo := range fresh.Repositories {
+		fresh := scanWithPolicy(ctx, inspectPaths, workers, progress, ownershipPolicy(ctx, paths, identity, owned)).Repositories
+		inspected := len(inspectPaths)
+		// A checkout can vanish between the check above and Git reading it: a
+		// repository deleted mid-scan, or a linked worktree removed while a
+		// scan reads through it. The scan then failed to resolve the
+		// repository, or resolved it and could not list its worktrees. Rescan
+		// such a repository from another of its checkouts rather than keep the
+		// failure, which hid every remaining worktree behind an error about a
+		// path that is gone. Each round marks one more checkout gone, so the
+		// rounds end.
+		for {
+			var retry []string
+			fresh = slices.DeleteFunc(fresh, func(repo Repository) bool {
+				if repo.CommonDir != "" && len(repo.Worktrees) > 0 {
+					return false
+				}
+				if _, err := os.Lstat(repo.Path); !os.IsNotExist(err) {
+					return false
+				}
+				gone[repo.Path] = true
+				key, ok := originalKeys[repo.Path]
+				if !ok {
+					key = repo.CommonDir
+				}
+				at := -1
+				if key != "" {
+					at = slices.IndexFunc(s.Repositories, func(old Repository) bool { return repositoryKey(old) == key })
+				}
+				if at < 0 {
+					// A newly found checkout that is already gone has nothing
+					// to show.
+					return !explicit(repo)
+				}
+				if path := candidate(s.Repositories[at]); path != "" {
+					retry = append(retry, path)
+					originalKeys[path] = key
+					return true
+				}
+				if explicit(s.Repositories[at]) {
+					return false
+				}
+				remove[key] = true
+				return true
+			})
+			if len(retry) == 0 {
+				break
+			}
+			slices.Sort(retry)
+			inspected += len(retry)
+			fresh = append(fresh, scanWithPolicy(ctx, retry, workers, progress, ownershipPolicy(ctx, paths, identity, owned)).Repositories...)
+		}
+		// The path a fresh repository was scanned from names its previous
+		// entry when the common directory cannot: an entry whose last scan
+		// failed has none. A scan that anchored the repository on its main
+		// checkout moved it off that path, which is then one of its worktrees.
+		canonicalKeys := map[string]string{}
+		for path, key := range originalKeys {
+			canonicalKeys[canonicalPath(path)] = key
+		}
+		originalKey := func(repo Repository) string {
+			if key, ok := originalKeys[repo.Path]; ok {
+				return key
+			}
+			for _, w := range repo.Worktrees {
+				if key, ok := canonicalKeys[canonicalPath(w.Path)]; ok {
+					return key
+				}
+			}
+			return ""
+		}
+		for _, repo := range fresh {
 			for _, w := range repo.Worktrees {
 				result.Worktrees = append(result.Worktrees, w.Path)
 				result.DiffWorktrees = append(result.DiffWorktrees, w.Path)
 			}
+			key := originalKey(repo)
 			at := -1
 			for i, old := range s.Repositories {
-				if repositoryKey(old) == repositoryKey(repo) || old.Path == repo.Path || repositoryKey(old) == originalKeys[repo.Path] {
+				if repositoryKey(old) == repositoryKey(repo) || old.Path == repo.Path || repositoryKey(old) == key {
 					at = i
 					break
 				}
@@ -361,7 +444,7 @@ func RefreshIncremental(ctx context.Context, previous Snapshot, request RefreshR
 				s.Repositories[at] = repo
 			}
 		}
-		if len(remove) > 0 || len(fresh.Repositories) != len(inspectPaths) {
+		if len(remove) > 0 || len(fresh) != inspected {
 			result.UpdateWatches = true
 		}
 		s.Repositories = slices.DeleteFunc(s.Repositories, func(repo Repository) bool { return remove[repositoryKey(repo)] })

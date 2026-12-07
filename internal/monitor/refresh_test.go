@@ -32,6 +32,235 @@ func logGitCalls(t *testing.T) func() string {
 	return func() string { b, _ := os.ReadFile(log); return string(b) }
 }
 
+// vanishBeforeGit removes dir once, just before Perch starts a Git process
+// there: the window between a refresh checking that a checkout exists and Git
+// reading it. An empty before means the first such process; otherwise the
+// first whose arguments include it, such as "worktree" for the worktree list a
+// scan reads after resolving the repository. With repo set, dir goes the way
+// `git worktree remove` takes it, registration included; otherwise it is
+// deleted outright. The returned func reports whether the removal ran.
+func vanishBeforeGit(t *testing.T, dir, repo, before string) func() bool {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	once := filepath.Join(bin, "removed")
+	t.Setenv("PERCH_REAL_GIT", real)
+	t.Setenv("PERCH_VANISH_DIR", dir)
+	t.Setenv("PERCH_VANISH_REPO", repo)
+	t.Setenv("PERCH_VANISH_BEFORE", before)
+	t.Setenv("PERCH_VANISH_ONCE", once)
+	// mkdir is the once-guard: refreshes run Git on several workers.
+	script := `#!/bin/sh
+prev=
+here=
+match=
+[ -z "$PERCH_VANISH_BEFORE" ] && match=1
+for arg in "$@"; do
+	[ "$prev" = -C ] && [ "$arg" = "$PERCH_VANISH_DIR" ] && here=1
+	[ "$arg" = "$PERCH_VANISH_BEFORE" ] && match=1
+	prev=$arg
+done
+if [ -n "$here" ] && [ -n "$match" ] && mkdir "$PERCH_VANISH_ONCE" 2>/dev/null; then
+	if [ -n "$PERCH_VANISH_REPO" ]; then
+		"$PERCH_REAL_GIT" -C "$PERCH_VANISH_REPO" worktree remove --force "$PERCH_VANISH_DIR" || exit 1
+	else
+		rm -rf "$PERCH_VANISH_DIR" || exit 1
+	fi
+fi
+exec "$PERCH_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() bool { _, err := os.Stat(once); return err == nil }
+}
+
+// dotWorktreesFixture lays out a repository with a linked worktree under a dot
+// directory beside it, as ~/src/.worktrees/<repo>/<branch> sits beside
+// ~/src/<repo>, so the linked checkout sorts first.
+func dotWorktreesFixture(t *testing.T) (root, repo, linked string) {
+	t.Helper()
+	repo = fixture(t)
+	root = filepath.Dir(repo)
+	linked = filepath.Join(root, ".worktrees", "repo", "topic")
+	gitTest(t, repo, "worktree", "add", "-b", "topic", linked)
+	return root, repo, linked
+}
+
+func TestScanAnchorsRepositoryOnMainCheckout(t *testing.T) {
+	root, repo, linked := dotWorktreesFixture(t)
+	ctx := context.Background()
+	for name, snapshot := range map[string]Snapshot{
+		"discovered": Refresh(ctx, nil, []string{root}, 2, Identity{}, nil),
+		"selected":   Refresh(ctx, []string{linked}, nil, 2, Identity{}, nil),
+	} {
+		if len(snapshot.Repositories) != 1 || len(snapshot.Repositories[0].Worktrees) != 2 {
+			t.Fatalf("%s: invalid fixture: %+v", name, snapshot.Repositories)
+		}
+		if got := snapshot.Repositories[0]; canonicalPath(got.Path) != canonicalPath(repo) || len(got.Errors) != 0 {
+			t.Fatalf("%s: repository anchored on %q, not its main checkout %q (errors %v)", name, got.Path, repo, got.Errors)
+		}
+	}
+}
+
+// Only a linked worktree's root moves: an explicit selection is matched against
+// the repository's path, and an Other repository that loses that match becomes
+// inventory-only.
+func TestScanKeepsSelectedPathThatIsNotALinkedWorktree(t *testing.T) {
+	repo, identity := otherFixture(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitTest(t, repo, "worktree", "add", "-b", "topic", linked)
+	for _, path := range []string{filepath.Join(repo, "sub"), filepath.Join(linked, "sub")} {
+		if err := os.Mkdir(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := Refresh(context.Background(), []string{path}, nil, 2, identity, nil)
+		if len(snapshot.Repositories) != 1 {
+			t.Fatalf("%s: want one repository, got %+v", path, snapshot.Repositories)
+		}
+		if got := snapshot.Repositories[0]; got.Path != path || got.InventoryOnly {
+			t.Fatalf("%s: selected subdirectory moved to %q (inventory-only %t)", path, got.Path, got.InventoryOnly)
+		}
+	}
+	// A --separate-git-dir checkout lists its Git directory as the main
+	// worktree; the scan stays on the checkout.
+	parent := t.TempDir()
+	work, store := filepath.Join(parent, "work"), filepath.Join(parent, "store.git")
+	gitTest(t, parent, "init", "-q", "-b", "main", "--separate-git-dir="+store, work)
+	gitTest(t, work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "--allow-empty", "-m", "init")
+	gitTest(t, work, "worktree", "add", "-q", "-b", "side", filepath.Join(parent, "side"))
+	snapshot := Refresh(context.Background(), []string{filepath.Join(parent, "side")}, nil, 2, Identity{}, nil)
+	if len(snapshot.Repositories) != 1 || canonicalPath(snapshot.Repositories[0].Path) != canonicalPath(filepath.Join(parent, "side")) {
+		t.Fatalf("separate Git directory became the anchor: %+v", snapshot.Repositories)
+	}
+}
+
+// The reported sequence: `git worktree remove` of a ~/src/.worktrees checkout
+// racing the refresh its own metadata write starts. The repository and its
+// main checkout must survive, with no error left behind.
+func TestRemovingLinkedWorktreeKeepsRepository(t *testing.T) {
+	root, repo, linked := dotWorktreesFixture(t)
+	ctx := context.Background()
+	previous := Refresh(ctx, nil, []string{root}, 2, Identity{}, nil)
+	if !previous.Complete || len(previous.Repositories) != 1 {
+		t.Fatal("invalid fixture")
+	}
+	removed := vanishBeforeGit(t, linked, repo, "")
+	request := RefreshRequest{Repositories: []string{previous.Repositories[0].Path}}
+	result := RefreshIncremental(ctx, previous, request, nil, []string{root}, 2, Identity{}, nil, nil)
+	if !removed() {
+		t.Fatal("the refresh never read the vanishing checkout")
+	}
+	if len(result.Snapshot.Repositories) != 1 || len(result.Snapshot.Repositories[0].Errors) != 0 {
+		t.Fatalf("repository lost or left with an error: %+v", result.Snapshot.Repositories)
+	}
+	// Removing .git/worktrees/<id> brings the next metadata event.
+	result = RefreshIncremental(ctx, result.Snapshot, request, nil, []string{root}, 2, Identity{}, nil, nil)
+	got := result.Snapshot.Repositories
+	if !result.Snapshot.Complete || len(got) != 1 || canonicalPath(got[0].Path) != canonicalPath(repo) || len(got[0].Worktrees) != 1 {
+		t.Fatalf("main checkout not left alone and clean: %+v", got)
+	}
+}
+
+func TestRefreshRescansFromAnotherCheckoutWhenOneVanishes(t *testing.T) {
+	// "": before the scan resolves the repository. "worktree": after, before
+	// it lists the worktrees.
+	for _, before := range []string{"", "worktree"} {
+		t.Run("before="+before, func(t *testing.T) {
+			repo := fixture(t)
+			gitTest(t, repo, "worktree", "add", "-b", "topic", filepath.Join(t.TempDir(), "topic"))
+			ctx := context.Background()
+			previous := Refresh(ctx, []string{repo}, nil, 2, Identity{}, nil)
+			if !previous.Complete || len(previous.Repositories) != 1 || len(previous.Repositories[0].Worktrees) != 2 {
+				t.Fatal("invalid fixture")
+			}
+			main, linked := previous.Repositories[0].Worktrees[0].Path, previous.Repositories[0].Worktrees[1].Path
+			// A snapshot can still be anchored on a linked checkout: one
+			// taken before scans moved to the main checkout, or in a letter
+			// case Git does not report. Set that up directly, so the refresh
+			// reads the checkout that vanishes.
+			previous.Repositories[0].Path = linked
+			removed := vanishBeforeGit(t, linked, main, before)
+			result := RefreshIncremental(ctx, previous, RefreshRequest{Repositories: []string{linked}}, []string{repo}, nil, 2, Identity{}, nil, nil)
+			if !removed() {
+				t.Fatal("the refresh never read the vanishing checkout")
+			}
+			if len(result.Snapshot.Repositories) != 1 {
+				t.Fatalf("want one repository, got %+v", result.Snapshot.Repositories)
+			}
+			got := result.Snapshot.Repositories[0]
+			if len(got.Errors) != 0 || got.CommonDir == "" || !result.Snapshot.Complete {
+				t.Fatalf("vanished checkout left an error instead of a rescan: %v", got.Errors)
+			}
+			if canonicalPath(got.Path) != canonicalPath(main) || len(got.Worktrees) != 1 || got.Worktrees[0].Path != main {
+				t.Fatalf("remaining checkout lost: path %q, worktrees %+v", got.Path, got.Worktrees)
+			}
+			if !result.UpdateWatches || !result.Affects(main) {
+				t.Fatal("rescanned repository not rewatched")
+			}
+		})
+	}
+}
+
+func TestRefreshDropsRepositoryThatVanishesMidScan(t *testing.T) {
+	repo := fixture(t)
+	root := filepath.Dir(repo)
+	ctx := context.Background()
+	previous := Refresh(ctx, nil, []string{root}, 2, Identity{}, nil)
+	if !previous.Complete || len(previous.Repositories) != 1 {
+		t.Fatal("invalid fixture")
+	}
+	path := previous.Repositories[0].Path
+	removed := vanishBeforeGit(t, path, "", "")
+	result := RefreshIncremental(ctx, previous, RefreshRequest{Repositories: []string{path}}, nil, []string{root}, 2, Identity{}, nil, nil)
+	if !removed() {
+		t.Fatal("the refresh never read the vanishing checkout")
+	}
+	if len(result.Snapshot.Repositories) != 0 || !result.UpdateWatches {
+		t.Fatalf("deleted repository kept: %+v", result.Snapshot.Repositories)
+	}
+}
+
+func TestRefreshKeepsSelectedRepositoryThatVanishesMidScan(t *testing.T) {
+	repo := fixture(t)
+	ctx := context.Background()
+	previous := Refresh(ctx, []string{repo}, nil, 2, Identity{}, nil)
+	if !previous.Complete || len(previous.Repositories) != 1 {
+		t.Fatal("invalid fixture")
+	}
+	removed := vanishBeforeGit(t, repo, "", "")
+	result := RefreshIncremental(ctx, previous, RefreshRequest{Repositories: []string{repo}}, []string{repo}, nil, 2, Identity{}, nil, nil)
+	if !removed() {
+		t.Fatal("the refresh never read the vanishing checkout")
+	}
+	if got := result.Snapshot.Repositories; len(got) != 1 || len(got[0].Errors) == 0 || result.Snapshot.Complete {
+		t.Fatalf("explicitly selected repository dropped or its error hidden: %+v", got)
+	}
+}
+
+// A selected linked worktree that did not exist at the first scan leaves an
+// entry with no common directory. Once it exists, the scan anchors on the main
+// checkout, and the failed entry must be replaced rather than kept beside it.
+func TestRefreshReplacesFailedEntryOfReanchoredRepository(t *testing.T) {
+	repo := fixture(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	ctx := context.Background()
+	previous := Refresh(ctx, []string{linked}, nil, 2, Identity{}, nil)
+	if len(previous.Repositories) != 1 || previous.Repositories[0].CommonDir != "" {
+		t.Fatalf("invalid fixture: %+v", previous.Repositories)
+	}
+	gitTest(t, repo, "worktree", "add", "-q", "-b", "topic", linked)
+	result := RefreshIncremental(ctx, previous, RefreshRequest{Repositories: []string{linked}}, []string{linked}, nil, 2, Identity{}, nil, nil)
+	got := result.Snapshot.Repositories
+	if len(got) != 1 || len(got[0].Errors) != 0 || canonicalPath(got[0].Path) != canonicalPath(repo) {
+		t.Fatalf("want the one repository, anchored on %q, got %+v", repo, got)
+	}
+}
+
 func TestSourceRefreshInspectsOnlyAffectedWorktree(t *testing.T) {
 	repo, other := fixture(t), fixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
