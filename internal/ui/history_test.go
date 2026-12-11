@@ -36,11 +36,11 @@ func TestActivityStagesAndTwelveHourAges(t *testing.T) {
 		age                 time.Duration
 		glyph, color, label string
 	}{
-		{0, "●", cyan, "0s ago"}, {9 * time.Second, "●", cyan, "9s ago"}, {10 * time.Second, "◐", iconYellow, "10s ago"},
-		{59 * time.Second, "◐", iconYellow, "59s ago"}, {time.Minute, "○", activitySienna, "1m ago"},
-		{5*time.Minute - time.Second, "○", activitySienna, "4m ago"}, {5 * time.Minute, "○", activityMaroon, "5m ago"},
-		{time.Hour - time.Second, "○", activityMaroon, "59m ago"}, {time.Hour, "○", activityBrown, "1h ago"},
-		{2*time.Hour - time.Second, "○", activityBrown, "1h 59m ago"}, {2 * time.Hour, "○", activityDarkBlue, "2h ago"},
+		{0, "●", cyan, "0s ago"}, {10*time.Minute - time.Second, "●", cyan, "9m ago"}, {10 * time.Minute, "◐", iconYellow, "10m ago"},
+		{25*time.Minute - time.Second, "◐", iconYellow, "24m ago"}, {25 * time.Minute, "○", activitySienna, "25m ago"},
+		{time.Hour - time.Second, "○", activitySienna, "59m ago"}, {time.Hour, "○", activityMaroon, "1h ago"},
+		{2*time.Hour - time.Second, "○", activityMaroon, "1h 59m ago"}, {2 * time.Hour, "○", activityBrown, "2h ago"},
+		{5*time.Hour - time.Second, "○", activityBrown, "4h 59m ago"}, {5 * time.Hour, "○", activityDarkBlue, "5h ago"},
 		{12*time.Hour - time.Second, "○", activityDarkBlue, "11h 59m ago"}, {12 * time.Hour, " ", "", ""},
 	} {
 		m.clock = start.Add(tc.age)

@@ -17,6 +17,22 @@ import (
 
 const activityWindow = 12 * time.Hour
 const activityAgeWindow = 12 * time.Hour
+
+// Activity stages. A marker is a cyan ● for its first ten minutes and a
+// yellow ◐ until twenty-five, then a hollow ○ that shifts from sienna to
+// maroon at one hour, brown at two and dark blue at five, until
+// activityWindow. Each stage lasts about 2.4 times as long as the one before,
+// so recent changes stay distinct while older ones blur together.
+// After the first minute the age clock ticks once a minute, so a boundary
+// past one minute must be a whole number of minutes to be drawn on time.
+const (
+	activityFilledWindow = 10 * time.Minute
+	activityHalfWindow   = 25 * time.Minute
+	activitySiennaWindow = time.Hour
+	activityMaroonWindow = 2 * time.Hour
+	activityBrownWindow  = 5 * time.Hour
+)
+
 const historyRetention = 48 * time.Hour
 const activityLimit = 4096
 const activitySienna = "\x1b[38;2;205;132;94m"
@@ -421,9 +437,9 @@ func (m model) activityGlyph(at time.Time) string {
 	}
 	age := m.activityNow().Sub(at)
 	switch {
-	case age < 10*time.Second:
+	case age < activityFilledWindow:
 		return "●"
-	case age < time.Minute:
+	case age < activityHalfWindow:
 		return "◐"
 	case age < activityWindow:
 		return "○"
@@ -440,14 +456,14 @@ func (m model) activityMarker(at time.Time, active bool, restore string) string 
 	color := cyan
 	age := m.activityNow().Sub(at)
 	switch {
-	case age < 10*time.Second:
-	case age < time.Minute:
+	case age < activityFilledWindow:
+	case age < activityHalfWindow:
 		color = iconYellow
-	case age < 5*time.Minute:
+	case age < activitySiennaWindow:
 		color = activitySienna
-	case age < time.Hour:
+	case age < activityMaroonWindow:
 		color = activityMaroon
-	case age < 2*time.Hour:
+	case age < activityBrownWindow:
 		color = activityBrown
 	default:
 		color = activityDarkBlue

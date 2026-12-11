@@ -99,7 +99,7 @@ func TestSelectedActivityKeepsColorAndAlignedGutter(t *testing.T) {
 		glyph string
 		color string
 		label string
-	}{{0, "●", cyan, "0s ago"}, {20 * time.Second, "◐", iconYellow, "20s ago"}, {2 * time.Minute, "○", activitySienna, "2m ago"}, {5 * time.Minute, "○", activityMaroon, "5m ago"}, {time.Hour, "○", activityBrown, "1h ago"}, {2 * time.Hour, "○", activityDarkBlue, "2h ago"}, {12 * time.Hour, " ", "", ""}} {
+	}{{0, "●", cyan, "0s ago"}, {20 * time.Second, "●", cyan, "20s ago"}, {15 * time.Minute, "◐", iconYellow, "15m ago"}, {30 * time.Minute, "○", activitySienna, "30m ago"}, {time.Hour, "○", activityMaroon, "1h ago"}, {2 * time.Hour, "○", activityBrown, "2h ago"}, {5 * time.Hour, "○", activityDarkBlue, "5h ago"}, {12 * time.Hour, " ", "", ""}} {
 		m.clock = start.Add(tc.age)
 		check := func(text string, active bool) {
 			t.Helper()
@@ -161,7 +161,7 @@ func TestActivityFadesWithoutScanningOrReorderingAndStopsTicking(t *testing.T) {
 	for _, tc := range []struct {
 		age   time.Duration
 		glyph string
-	}{{0, "●"}, {9 * time.Second, "●"}, {10 * time.Second, "◐"}, {59 * time.Second, "◐"}, {time.Minute, "○"}, {5 * time.Minute, "○"}, {time.Hour, "○"}, {2 * time.Hour, "○"}, {12 * time.Hour, " "}} {
+	}{{0, "●"}, {10*time.Minute - time.Second, "●"}, {10 * time.Minute, "◐"}, {25*time.Minute - time.Second, "◐"}, {25 * time.Minute, "○"}, {time.Hour, "○"}, {2 * time.Hour, "○"}, {12 * time.Hour, " "}} {
 		next, cmd := m.Update(ageMsg(start.Add(tc.age)))
 		m = next.(model)
 		if m.activityGlyph(start) != tc.glyph || !slices.Equal(rows, m.rows) || m.busy {
