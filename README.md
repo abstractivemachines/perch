@@ -101,7 +101,7 @@ Two flags worth knowing:
 - **What it saves.** Settings and a 48-hour activity log go in `~/.local/state/perch`, and a throwaway cache in `~/.cache/perch` (or wherever `XDG_STATE_HOME` and `XDG_CACHE_HOME` point). It keeps file paths, times, repo and branch names, and fingerprints of changed lines (plus, if you use `gh`, your GitHub login, org roles, and your permission on the org repos you have checked out), but never file contents or diffs.
 - **Other people's repos are just listed.** For repos filed under *Other*, Perch shows branches and worktrees but doesn't read their files. Pass one with `--repo` if you want its diffs.
 - **It's careful with repos you don't trust.** Perch switches off Git hooks, external diff tools and clean/smudge filters while it reads a repo, so reading a repo doesn't run the programs its settings point to.
-- **Ignored and dependency folders are skipped.** Anything a repo's `.gitignore` ignores isn't watched, so builds and test runs don't keep Perch busy, and `node_modules`, `target`, `.venv` and friends aren't searched for repos or watched either. If something isn't updating, press `r`.
+- **Ignored and dependency folders are skipped.** Anything a repo's `.gitignore` ignores isn't watched, so builds and test runs don't keep Perch busy, and `node_modules`, `target`, `.venv` and friends aren't searched for repos or watched either. On a Mac, `~/Music`, `~/Movies` and `~/Pictures` aren't searched; to include a repo kept there, run `perch --root ~ --repo <path>`. If something isn't updating, press `r`.
 
 Want the full details on every view, key, flag and limit? See the [reference](docs/reference.md).
 

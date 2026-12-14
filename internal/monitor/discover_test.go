@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -90,5 +91,48 @@ func TestDiscoveryFindsHiddenCheckoutsAndSkipsToolCaches(t *testing.T) {
 	paths, warnings = Discover(context.Background(), []string{filepath.Join(home, ".npm")})
 	if len(warnings) != 0 || len(paths) != 1 || paths[0] != filepath.Join(home, ".npm/cache-copy") {
 		t.Fatalf("explicit root should bypass default exclusion: %v %v", paths, warnings)
+	}
+}
+
+func TestDiscoverySkipsMacOSMediaFolders(t *testing.T) {
+	_ = fixture(t) // Isolate Git configuration from the workstation.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	macOS := runtime.GOOS == "darwin"
+	for _, name := range []string{"Music", "Movies", "Pictures"} {
+		if skipped := skipDiscoveryDirectory(filepath.Join(home, name)); skipped != macOS {
+			t.Fatalf("%s skipped on %s: %t, want %t", name, runtime.GOOS, skipped, macOS)
+		}
+	}
+	if !macOS {
+		t.Skip("media folders are skipped on macOS only")
+	}
+	for _, relative := range []string{"src/app", "Music/kept", "Movies/kept", "Pictures/kept"} {
+		path := filepath.Join(home, relative)
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+		gitTest(t, path, "init", "-b", "main")
+	}
+	// Stands in for a library macOS will not open.
+	locked := filepath.Join(home, "Music", "GarageBand")
+	if err := os.Mkdir(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0755) })
+	snapshot := ScanRoots(context.Background(), nil, []string{home}, 1)
+	var found []string
+	for _, repo := range snapshot.Repositories {
+		found = append(found, repo.Path)
+	}
+	if !snapshot.Complete || len(snapshot.Warnings) != 0 || len(found) != 1 || found[0] != filepath.Join(home, "src/app") {
+		t.Fatalf("home scan searched media folders: complete=%t warnings=%v repositories=%v", snapshot.Complete, snapshot.Warnings, found)
+	}
+	if skipDiscoveryDirectory(filepath.Join(home, "src", "Music")) {
+		t.Fatal("a nested Music folder was skipped")
+	}
+	paths, _ := Discover(context.Background(), []string{filepath.Join(home, "Music")})
+	if len(paths) != 1 || paths[0] != filepath.Join(home, "Music/kept") {
+		t.Fatalf("explicit root should still be searched: %v", paths)
 	}
 }

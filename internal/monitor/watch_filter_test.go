@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -273,4 +274,24 @@ func TestWatcherIgnoresLockAndShortLivedDirectoriesInDiscoveryRoots(t *testing.T
 	if n := nextRefresh(t, w.Events); n.Request.Full || !n.Request.Rewatch || !slices.Equal(n.Request.Discovery, []string{canonicalPath(project)}) {
 		t.Fatalf("surviving directory was not a scoped discovery: %+v", n.Request)
 	}
+}
+
+// The watcher registers home two levels deep, so a media library macOS will
+// not open was a second source of the same error.
+func TestWatcherSkipsMacOSMediaFolders(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("media folders are skipped on macOS only")
+	}
+	_, home, w := filteredWatcherFixture(t)
+	locked := filepath.Join(home, "Music", "Music")
+	if err := os.MkdirAll(locked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0755) })
+	w.Update(ScanRoots(context.Background(), nil, []string{home}, 1), []string{home})
+	waitRefresh(t, w.Events) // Initial registration reconciles once.
+	expectIdle(t, w.Events)
 }

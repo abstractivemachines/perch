@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -70,8 +71,9 @@ func SkipDirectory(name string) bool {
 	return false
 }
 
-// Discovery skips application storage. Explicitly selected repositories still
-// have their source trees watched, and an explicit root itself is never skipped.
+// Discovery skips application storage and, on macOS, media folders. Explicitly
+// selected repositories still have their source trees watched, and an explicit
+// root itself is never skipped.
 func skipDiscoveryDirectory(path string) bool {
 	switch filepath.Base(path) {
 	case ".npm", ".pnpm-store", ".rustup", ".nvm", ".gradle", ".m2", ".nuget", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".Trash", ".Trash-1000":
@@ -79,7 +81,15 @@ func skipDiscoveryDirectory(path string) bool {
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		for _, relative := range []string{".local/share", ".local/state", ".var", "Library", "AppData", "snap", "go/pkg", ".cargo/registry", ".cargo/git", ".codex/sessions", ".codex/archived_sessions", ".codex/shell_snapshots", ".codex/tmp", ".codex/.tmp", ".codex/plugins/cache"} {
+		storage := []string{".local/share", ".local/state", ".var", "Library", "AppData", "snap", "go/pkg", ".cargo/registry", ".cargo/git", ".codex/sessions", ".codex/archived_sessions", ".codex/shell_snapshots", ".codex/tmp", ".codex/.tmp", ".codex/plugins/cache"}
+		if runtime.GOOS == "darwin" {
+			// Media folders. Unless the terminal has been granted access,
+			// macOS refuses to list some of the libraries inside them
+			// (GarageBand, Music, Photo Booth, Photos), and each refusal made
+			// every scan of home partial.
+			storage = append(storage, "Music", "Movies", "Pictures")
+		}
+		for _, relative := range storage {
 			if filepath.Clean(path) == filepath.Join(home, relative) {
 				return true
 			}
