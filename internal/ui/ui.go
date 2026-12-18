@@ -871,26 +871,52 @@ func repoGroup(repo monitor.Repository) string {
 	}
 	return "uncertain"
 }
-func (m model) scopeControls() []uiControl {
-	counts := map[string]int{}
+
+var scopeTabs = []struct{ key, label string }{{"owned", "Yours"}, {"other", "Other"}, {"uncertain", "Uncertain"}, {"excluded", "Excluded"}, {"all", "All"}}
+
+// scopeCounts counts the worktrees in each list: all of them, and those the
+// change filter and linked-only mode leave shown. The tabs once counted
+// repositories but Excluded counted worktrees, and ignored both filters, so a
+// list could read 43 over an empty pane. Counting worktrees throughout makes
+// Yours, Other, Uncertain and Excluded add up to All, and the selected list's
+// shown count is what the pane lists while its repositories are expanded.
+func (m model) scopeCounts() (shown, total map[string]int) {
+	shown, total = map[string]int{}, map[string]int{}
 	for _, repo := range m.snapshot.Repositories {
-		included := len(repo.Worktrees) == 0
-		for _, w := range repo.Worktrees {
+		group := m.repositoryGroup(repo)
+		for i, w := range repo.Worktrees {
+			list := group
 			if m.isExcluded(repo, w) {
-				counts["excluded"]++
-			} else {
-				included = true
+				list = "excluded"
+			}
+			total[list]++
+			total["all"]++
+			if m.shownByFilters(repo, i) {
+				shown[list]++
+				shown["all"]++
 			}
 		}
-		if included {
-			counts[m.repositoryGroup(repo)]++
-		}
-		counts["all"]++
+	}
+	return shown, total
+}
+
+func (m model) scopeControls() []uiControl {
+	shown, total := m.scopeCounts()
+	if m.history {
+		// History follows the selected list but not the change filter or
+		// linked-only mode, so a filtered count would describe nothing there.
+		shown = total
 	}
 	parts := []uiControl{}
-	for _, group := range []struct{ key, label string }{{"owned", "Yours"}, {"other", "Other"}, {"uncertain", "Uncertain"}, {"excluded", "Excluded"}, {"all", "All"}} {
-		label := fmt.Sprintf("%s %d", group.label, counts[group.key])
+	for _, group := range scopeTabs {
+		label := fmt.Sprintf("%s %d", group.label, total[group.key])
 		if m.scope == group.key || (m.scope == "" && group.key == "all") {
+			// Only the selected tab shows shown/total: it explains the pane
+			// below it, and a fraction on every tab pushed All off a
+			// 60-column line once a filter was on.
+			if shown[group.key] != total[group.key] {
+				label = fmt.Sprintf("%s %d/%d", group.label, shown[group.key], total[group.key])
+			}
 			label = selected + " " + label + " " + reset
 		}
 		parts = append(parts, uiControl{label, "scope:" + group.key})
@@ -898,6 +924,63 @@ func (m model) scopeControls() []uiControl {
 	return append(parts, uiControl{muted + "o list" + reset, "dashboard:o"}, uiControl{muted + "a reset" + reset, "dashboard:a"})
 }
 func (m model) scopeLine() string { return " " + controlText(m.scopeControls(), "  ") }
+
+// emptyListDetail explains an empty worktree pane: either the list has no
+// worktrees, or the change filter and linked-only mode hide every one of them.
+// What it names comes first, so a narrow terminal cuts the key hint instead.
+func (m model) emptyListDetail() string {
+	scope := m.scope
+	if scope == "" {
+		scope = "all"
+	}
+	_, total := m.scopeCounts()
+	hidden := total[scope]
+	if hidden == 0 {
+		return "No worktrees in this list · press o to switch lists"
+	}
+	noun := "worktrees"
+	if m.linkedOnly {
+		noun = "linked worktrees"
+	}
+	switch m.filter {
+	case "dirty":
+		noun = "dirty " + noun
+	case "conflicts":
+		noun += " with conflicts"
+	case "staged":
+		noun += " with staged changes"
+	case "untracked":
+		noun += " with untracked files"
+	}
+	where, list := "", "these repositories"
+	for _, tab := range scopeTabs {
+		if tab.key == scope && scope != "all" {
+			where, list = " in "+tab.label, tab.label
+		}
+	}
+	// A change filter matches on status. Without any, "no dirty worktrees"
+	// would be a guess: a cached inventory has none until the first scan
+	// finishes, and Perch never reads it for Other repositories.
+	if m.filter != "" && !m.scopeHasStatus() {
+		if m.snapshot.Cached {
+			return "Reading status · " + noun + " appear when it finishes"
+		}
+		return fmt.Sprintf("Status isn't read for %s · change filters hide all %d · a resets", list, hidden)
+	}
+	return fmt.Sprintf("No %s%s · %d hidden · a resets", noun, where, hidden)
+}
+
+// scopeHasStatus reports whether any worktree in the selected list has a status.
+func (m model) scopeHasStatus() bool {
+	for _, repo := range m.snapshot.Repositories {
+		for _, w := range repo.Worktrees {
+			if w.Status != nil && m.worktreeVisible(repo, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (m model) infoTitle() string {
 	if m.help {
@@ -962,7 +1045,7 @@ func (m model) View() tea.View {
 	if m.busy && m.snapshot.ObservedAt.IsZero() {
 		detail = "Discovering repositories and worktrees…"
 	} else if len(m.rows) == 0 {
-		detail = "No worktrees in this list · press o to switch lists"
+		detail = m.emptyListDetail()
 	}
 	if w != nil {
 		branch := w.Branch

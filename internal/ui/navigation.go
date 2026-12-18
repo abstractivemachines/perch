@@ -40,6 +40,12 @@ func (m model) worktreeVisible(repo monitor.Repository, w monitor.Worktree) bool
 	}
 }
 
+// shownByFilters applies the change filter and linked-only mode, which hide
+// worktrees within whichever list is selected.
+func (m model) shownByFilters(repo monitor.Repository, i int) bool {
+	return (!m.linkedOnly || worktreeKind(repo, i) == "linked") && m.matchesWorktree(repo.Worktrees[i])
+}
+
 func (m model) visible(repo monitor.Repository) bool {
 	for _, w := range repo.Worktrees {
 		if m.worktreeVisible(repo, w) {
@@ -67,7 +73,7 @@ func (m *model) rebuildRows() {
 	for ri, repo := range m.snapshot.Repositories {
 		g := group{repo: ri, updated: m.activity[repoKey(repo)]}
 		for wi, w := range repo.Worktrees {
-			if !m.worktreeVisible(repo, w) || (m.linkedOnly && worktreeKind(repo, wi) != "linked") || !m.matchesWorktree(w) {
+			if !m.worktreeVisible(repo, w) || !m.shownByFilters(repo, wi) {
 				continue
 			}
 			g.rows = append(g.rows, worktreeRow{ri, wi})

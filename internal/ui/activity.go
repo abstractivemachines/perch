@@ -477,7 +477,7 @@ func (m model) repositoryActivity(repo monitor.Repository) time.Time {
 	}
 	latest := m.activity[repoKey(repo)]
 	for i, w := range repo.Worktrees {
-		if !m.worktreeVisible(repo, w) || !m.matchesWorktree(w) || m.linkedOnly && worktreeKind(repo, i) != "linked" {
+		if !m.worktreeVisible(repo, w) || !m.shownByFilters(repo, i) {
 			continue
 		}
 		if at := m.activity[w.Path]; at.After(latest) {

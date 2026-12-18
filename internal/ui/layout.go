@@ -232,6 +232,9 @@ func listStart(lines []listLine, index, height, top int, manual bool) int {
 func (m model) worktreeLines(height int) []string {
 	entries := m.navigationLines()
 	if len(entries) == 0 {
+		if m.filter == "" && !m.linkedOnly {
+			return []string{muted + "No worktrees in this list" + reset}
+		}
 		return []string{muted + "No matches · a resets all filters" + reset}
 	}
 	start := listStart(entries, m.worktree, height, m.navTop, m.navManual)
