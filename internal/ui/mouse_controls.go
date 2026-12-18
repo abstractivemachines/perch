@@ -291,7 +291,7 @@ func (m model) chromeAction(x, y int) string {
 	if y == 1 {
 		return controlAt(m.scopeControls(), "  ", x-1, m.width-1)
 	}
-	if y == 2 && !m.busy && !m.history {
+	if y == 2 && !m.showBusy() && !m.history {
 		return controlAt(m.filterControls(), " · ", x-1, m.width-1)
 	}
 	if y == m.height-1 {

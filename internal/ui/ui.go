@@ -81,6 +81,8 @@ type model struct {
 	infoScroll                                      int
 	progress                                        monitor.Progress
 	progressEvents                                  chan monitor.Progress
+	busyRevealed                                    bool // this busy period outlasted busyRevealDelay, or r asked for it
+	busyGeneration                                  int  // counts busy periods, so a stale reveal does nothing
 	identity                                        *monitor.IdentityProvider
 	scope                                           string
 	savedScope                                      string
@@ -197,7 +199,10 @@ func (m model) Init() tea.Cmd {
 	if m.hasActivityAges() {
 		age = func() tea.Msg { return ageMsg(wallNow()) }
 	}
-	return tea.Batch(m.scan(), m.tick(), m.waitFilesystem(), m.waitProgress(), age)
+	// The startup scan is the first busy period, and Update only schedules a
+	// reveal when busy turns on. Without this one, a refresh queued behind a
+	// startup scan would never show, however long it ran.
+	return tea.Batch(m.scan(), m.tick(), m.waitFilesystem(), m.waitProgress(), age, revealBusy(m.busyGeneration))
 }
 func (m model) waitProgress() tea.Cmd {
 	if m.progressEvents == nil {
@@ -287,6 +292,27 @@ func (m model) tick() tea.Cmd {
 }
 func pulseTick() tea.Cmd {
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return pulseMsg{} })
+}
+
+// busyRevealDelay is how long Perch must stay busy before the title and
+// progress row say so. A refresh for an edit takes a fraction of a second, and
+// showing every one flashed the progress bar every few seconds while an agent
+// was writing files.
+const busyRevealDelay = time.Second
+
+type busyRevealMsg struct{ generation int }
+
+func revealBusy(generation int) tea.Cmd {
+	return tea.Tick(busyRevealDelay, func(time.Time) tea.Msg { return busyRevealMsg{generation} })
+}
+
+// showBusy reports whether the progress row, and the title unless a PARTIAL,
+// CACHED or PAUSED state takes it, show a refresh. Until the first live
+// snapshot arrives they show it at once; after that, once the busy period
+// outlasts busyRevealDelay, or at once for r. Refreshes that run back to back
+// count as one period, so a long chain of short ones still shows.
+func (m model) showBusy() bool {
+	return m.busy && (m.busyRevealed || m.snapshot.Cached || m.snapshot.ObservedAt.IsZero())
 }
 
 func (m model) current() *monitor.Worktree {
@@ -396,6 +422,21 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	next, cmd := m.update(message)
 	updated := next.(model)
+	switch {
+	case !updated.busy:
+		updated.busyRevealed = false
+	case !m.busy:
+		// A new busy period shows once it outlasts the delay, unless r already
+		// revealed it. Refreshes for edits report no progress, so the last
+		// period's would otherwise show, such as a finished scan's full bar.
+		updated.busyGeneration++
+		updated.progress = monitor.Progress{}
+		cmd = tea.Batch(cmd, revealBusy(updated.busyGeneration))
+	case m.showBusy():
+		// A period on screen stays there. The startup scan shows before its
+		// reveal, and its first snapshot would hide a refresh queued behind it.
+		updated.busyRevealed = true
+	}
 	cmd = tea.Batch(cmd, updated.reconcileHistoryPreview(message))
 	if updated.paused && m.paused && m.scroll != updated.scroll {
 		updated.pausedDiff = true
@@ -489,6 +530,11 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmd := m.handleMouse(msg)
 		return m, cmd
+	case busyRevealMsg:
+		if msg.generation == m.busyGeneration && m.busy {
+			m.busyRevealed = true
+		}
+		return m, nil
 	case pulseMsg:
 		if !m.busy {
 			m.pulseRunning = false
@@ -726,6 +772,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			stats := m.loadStats()
 			return m, tea.Batch(cmd, stats)
 		case "r":
+			// Asked for, so it shows at once instead of after busyRevealDelay.
+			m.busyRevealed = true
 			if !m.busy {
 				m.busy = true
 				return m, m.refreshManually(monitor.RefreshRequest{Full: true})
@@ -1006,7 +1054,7 @@ func (m model) View() tea.View {
 	}
 	var lines []string
 	state := "LIVE"
-	if m.busy {
+	if m.showBusy() {
 		state = "SCANNING"
 	}
 	if !m.snapshot.Complete && !m.snapshot.ObservedAt.IsZero() {
@@ -1026,14 +1074,14 @@ func (m model) View() tea.View {
 	lines = append(lines, fit(title, m.width-8)+cyan+" [Menu] "+reset)
 	lines = append(lines, m.scopeLine())
 	progress := ""
-	if m.busy && !m.paused {
+	if m.showBusy() && !m.paused {
 		progress = m.progressLine()
 	} else if len(m.opts.Roots) > 0 {
 		progress = muted + " Repositories under " + safe(strings.Join(m.opts.Roots, ", ")) + reset
 	} else if len(m.opts.Paths) > 0 {
 		progress = muted + " Selected repositories: " + safe(strings.Join(m.opts.Paths, ", ")) + reset
 	}
-	if !m.busy {
+	if !m.showBusy() {
 		progress = m.filterLine()
 	}
 	if m.history {

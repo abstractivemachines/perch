@@ -24,7 +24,7 @@ func TestRefreshKeepsPaneGeometryAndSelectionsStationary(t *testing.T) {
 					}
 					before := strings.Split(ansi.Strip(m.View().Content), "\n")
 					navHeight, diffHeight := m.paneHeights()
-					m.busy = true
+					m.busy, m.busyRevealed = true, true
 					m.progress = monitor.Progress{Phase: "Reading worktrees", Completed: 2, Total: 4}
 					during := strings.Split(ansi.Strip(m.View().Content), "\n")
 					nextNav, nextDiff := m.paneHeights()

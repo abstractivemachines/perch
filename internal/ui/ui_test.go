@@ -33,7 +33,7 @@ func TestLayoutAndTerminalEscaping(t *testing.T) {
 				for _, busy := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%dx%d/%s/busy=%t", width, height, layout, busy), func(t *testing.T) {
 						m := testModel()
-						m.width, m.height, m.busy = width, height, busy
+						m.width, m.height, m.busy, m.busyRevealed = width, height, busy, busy
 						m.stacked, m.full = layout != "columns", layout == "expanded"
 						m.snapshot.Repositories[0].Worktrees[0].Branch = "bad\x1b]52;clipboard\a\u202e"
 						m.diff.Text += "+bad\x1b[2J\a\n"

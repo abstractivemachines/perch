@@ -62,7 +62,11 @@ func busyBar(width, pulse int) string {
 func (m model) progressLine() string {
 	p := m.progress
 	if p.Phase == "" {
-		p.Phase = "Starting scan"
+		// Refreshes for edits report no progress of their own.
+		p.Phase = "Refreshing"
+		if m.snapshot.Cached || m.snapshot.ObservedAt.IsZero() {
+			p.Phase = "Starting scan"
+		}
 	}
 	const width = 22
 	bar, count := "", ""
