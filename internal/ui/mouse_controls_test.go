@@ -25,7 +25,7 @@ func clickText(t *testing.T, m model, y int, label string) model {
 }
 func menuChoose(t *testing.T, m model, label string) model {
 	t.Helper()
-	m = clickText(t, m, 0, "[Menu]")
+	m = clickText(t, m, 0, "m menu")
 	for attempts := 0; attempts < 40; attempts++ {
 		lines := strings.Split(m.View().Content, "\n")
 		for y := 5; y < m.height-2; y++ {
@@ -118,7 +118,7 @@ func TestMouseMenuSupportsSmallWindowsAndOverlayActions(t *testing.T) {
 	if m.full {
 		t.Fatal("menu cannot restore full diff")
 	}
-	m = clickText(t, m, 0, "[Menu]")
+	m = clickText(t, m, 0, "m menu")
 	before := m.menuIndex
 	m = clickText(t, m, m.height-1, "↓ next")
 	if !m.menu || m.menuIndex != before+1 {
@@ -233,7 +233,7 @@ func TestMouseControlBoundsUnicodeAndNoTextActions(t *testing.T) {
 	if m.worktree != 0 {
 		t.Fatal("out-of-bounds click changed selection")
 	}
-	m = clickText(t, m, 0, "[Menu]")
+	m = clickText(t, m, 0, "m menu")
 	next, _ = m.Update(tea.MouseWheelMsg{X: 2, Y: 7, Button: tea.MouseWheelRight})
 	m = next.(model)
 	if m.menuIndex != 0 {
@@ -242,7 +242,7 @@ func TestMouseControlBoundsUnicodeAndNoTextActions(t *testing.T) {
 	m.menuIndex = 999
 	next, _ = m.Update(ageMsg(m.clock))
 	m = next.(model)
-	if m.menuIndex >= len(m.menuControls()) || len(m.menuLines()) < 2 {
+	if m.menuIndex >= len(m.menuItems()) || len(m.menuLines()) < 2 {
 		t.Fatal("menu selection became inaccessible after available actions changed")
 	}
 	cancelModel(m)
@@ -254,7 +254,7 @@ func TestMouseBlankMenuAndSearchRowsCannotActivateHiddenEntries(t *testing.T) {
 		m.height = height
 		m.width = 60
 		m.menu = true
-		for _, index := range []int{0, len(m.menuControls()) - 2} {
+		for _, index := range []int{0, len(m.menuItems()) - 2} {
 			m.menuIndex = index
 			oldSort := m.sortMode()
 			next, cmd := m.Update(tea.MouseClickMsg{X: 3, Y: height - 3, Button: tea.MouseLeft})

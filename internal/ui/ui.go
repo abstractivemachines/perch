@@ -469,7 +469,11 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		updated.historyIndex = max(0, min(updated.historyIndex, len(rows)-1))
 	}
 	if updated.menu {
-		updated.menuIndex = max(0, min(updated.menuIndex, len(updated.menuControls())-1))
+		var before []menuItem
+		if m.menu && updated.menuIndex == m.menuIndex {
+			before = m.menuItems()
+		}
+		updated.followMenuItem(before)
 	}
 	if updated.statePath != "" && updated.drag == 0 && (!reflect.DeepEqual(updated.uiState(), m.uiState()) || m.drag != 0) {
 		cmd = tea.Batch(cmd, updated.queueUIStateSave())
@@ -1082,7 +1086,7 @@ func (m model) View() tea.View {
 		// The time itself matters most while paused, when the title is longest.
 		title = strings.Replace(title, "observed ", "", 1)
 	}
-	lines = append(lines, fit(title, room)+" "+controlText(m.scaleControls(), "")+cyan+" [Menu] "+reset)
+	lines = append(lines, fit(title, room)+" "+controlText(m.scaleControls(), "")+muted+"  m menu"+reset)
 	lines = append(lines, m.scopeLine())
 	progress := ""
 	if m.showBusy() && !m.paused {
@@ -1230,7 +1234,7 @@ func (m model) infoLines() []string {
 			"                     Click a segment at the top right to set the time scale",
 			"                     Wheel to scroll; Shift+wheel scrolls diff horizontally",
 			"                     Drag dividers; hold Shift for terminal text selection",
-			" m / right-click     Open action menu (also the Menu button)",
+			" m / right-click     Open the menu: actions by group, with their keys",
 			" e                   Expand / collapse unchanged diff context",
 			" [ ]                 Previous / next file",
 			" s                   Toggle unstaged / staged diff",

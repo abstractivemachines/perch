@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -69,13 +70,13 @@ func (m model) footerControls() []uiControl {
 				parts = append(parts, uiControl{"z collapse directory", "key:z"})
 			}
 		}
-		return append(parts, uiControl{open, "key:enter"}, uiControl{"Esc live", "key:esc"}, uiControl{"Menu", "menu"})
+		return append(parts, uiControl{open, "key:enter"}, uiControl{"Esc live", "key:esc"}, uiControl{"m menu", "menu"})
 	}
 	if m.search {
 		return []uiControl{{"↑ previous", "key:up"}, {"↓ next", "key:down"}, {"Enter jump", "key:enter"}, {"Clear", "search:clear"}, {"Esc close", "key:esc"}}
 	}
 	if m.help || m.config || m.branches || m.ownership {
-		return []uiControl{{"↑ scroll", "key:up"}, {"↓ scroll", "key:down"}, {"PgUp", "key:pgup"}, {"PgDn", "key:pgdown"}, {"Esc return", "key:esc"}, {"Menu", "menu"}}
+		return []uiControl{{"↑ scroll", "key:up"}, {"↓ scroll", "key:down"}, {"PgUp", "key:pgup"}, {"PgDn", "key:pgdown"}, {"Esc return", "key:esc"}, {"m menu", "menu"}}
 	}
 	toggle := "z collapse"
 	if m.current() != nil && m.collapsed[repoKey(m.snapshot.Repositories[m.rows[m.worktree].repo])] {
@@ -109,7 +110,24 @@ func (m model) footerControls() []uiControl {
 	return append(parts, uiControl{"H history", "key:H"}, uiControl{"/ search", "key:/"}, uiControl{"←/h pane", "key:left"}, uiControl{"→/l pane", "key:right"}, uiControl{"L layout", "key:L"}, uiControl{"? help", "key:?"})
 }
 
-func (m model) menuControls() []uiControl {
+// menuItem is one action in the menu. key is the shortcut that does the same
+// from the dashboard, as Bubble Tea names it; the menu shows it and accepts it.
+type menuItem struct{ group, key, text, action string }
+
+func (i menuItem) keyLabel() string {
+	switch i.key {
+	case "space":
+		return "Space"
+	case "shift+left":
+		return "Shift+←"
+	case "shift+right":
+		return "Shift+→"
+	}
+	return i.key
+}
+
+// menuItems lists the actions by group.
+func (m model) menuItems() []menuItem {
 	pause := "Pause automatic refresh"
 	if m.paused {
 		pause = "Resume automatic refresh"
@@ -118,49 +136,183 @@ func (m model) menuControls() []uiControl {
 	if m.full {
 		expand = "Restore dashboard"
 	}
-	parts := []uiControl{
-		{"Search repositories, worktrees, branches and files", "key:/"},
-		{"Activity history: last " + fmt.Sprint(m.historyWindow()) + " hours", "key:H"},
-		{"Focus worktrees", "pane:0"}, {"Focus files", "pane:1"}, {"Focus diff", "pane:2"},
-		{"Change sort: " + m.sortMode(), "key:S"},
-		{fmt.Sprintf("Change activity time scale: %d of %d, last %s", m.activityScale(), len(activityScales), shortSpan(m.activityStages().window)), "key:T"},
-		{"Show all changes", "filter:"}, {"Show dirty worktrees", "filter:dirty"}, {"Show conflicts", "filter:conflicts"}, {"Show staged changes", "filter:staged"}, {"Show untracked files", "filter:untracked"},
-		{"Toggle main / linked worktrees", "key:w"}, {"Expand / collapse repository", "worktree:z"},
+	changes := "all changes"
+	if m.filter != "" {
+		changes = m.filter
+	}
+	list := "All"
+	for _, tab := range scopeTabs {
+		if tab.key == m.scope {
+			list = tab.label
+		}
+	}
+	const view, filter, diff, repository, app = "View", "Filter", "Diff", "Repository", "App"
+	items := []menuItem{
+		{view, "/", "Search repositories, worktrees, branches, files", "key:/"},
+		{view, "H", "Activity history: last " + fmt.Sprint(m.historyWindow()) + " hours", "key:H"},
+		{view, "T", fmt.Sprintf("Change activity time scale: %d of %d, last %s", m.activityScale(), len(activityScales), shortSpan(m.activityStages().window)), "key:T"},
+		{view, "S", "Change sort: " + m.sortMode(), "key:S"},
+		{view, "L", "Switch columns / navigation above diff", "key:L"},
+		{view, "0", "Reset pane sizes", "key:0"},
+		{view, "1", "Focus worktrees", "key:1"}, {view, "2", "Focus files", "key:2"}, {view, "3", "Focus diff", "key:3"},
+		{filter, "o", "Switch list: " + list, "key:o"},
+		{filter, "t", "Cycle change filter: " + changes, "key:t"},
+		{filter, "", "Show all changes", "filter:"}, {filter, "", "Show dirty worktrees", "filter:dirty"}, {filter, "", "Show conflicts", "filter:conflicts"}, {filter, "", "Show staged changes", "filter:staged"}, {filter, "", "Show untracked files", "filter:untracked"},
+		{filter, "w", "Toggle main / linked worktrees", "key:w"},
+		{filter, "a", "Reset filters", "key:a"},
+		{diff, "v", "Switch split / unified diff", "key:v"},
+		{diff, "s", "Switch staged / unstaged diff", "key:s"},
+		{diff, "e", "Expand / fold diff context", "key:e"},
+		{diff, "f", expand, "key:f"},
+		{diff, "]", "Next changed file", "key:]"}, {diff, "[", "Previous changed file", "key:["},
+		{diff, "n", "Next diff hunk", "key:n"}, {diff, "p", "Previous diff hunk", "key:p"},
+		{diff, "shift+right", "Scroll diff right", "key:shift+right"}, {diff, "shift+left", "Scroll diff left", "key:shift+left"},
 	}
 	if w := m.current(); w != nil {
+		// Name the target: from history or a full-screen diff the dashboard's
+		// selection, which these act on, is out of sight.
 		repo := m.snapshot.Repositories[m.rows[m.worktree].repo]
+		name := safe(repositoryName(repo))
+		branch := w.Branch
+		if w.Detached || branch == "" {
+			branch = shortPath(w.Path)
+		}
+		tree := name + " / " + safe(branch)
+		items = append(items, menuItem{repository, "z", "Expand / collapse repository: " + name, "worktree:z"})
 		if !m.collapsed[repoKey(repo)] {
 			if m.isExcluded(repo, *w) {
-				parts = append(parts, uiControl{"Restore excluded worktree", "worktree:x"})
+				items = append(items, menuItem{repository, "x", "Restore excluded worktree: " + tree, "worktree:x"})
 			} else if m.repositoryGroup(repo) == "owned" {
-				parts = append(parts, uiControl{"Exclude selected worktree", "worktree:x"})
+				items = append(items, menuItem{repository, "x", "Exclude selected worktree: " + tree, "worktree:x"})
 			}
 		}
 		if m.ownedRepositories[monitor.RepositoryID(repo)] {
-			parts = append(parts, uiControl{"Undo manual Yours classification", "worktree:y"})
+			items = append(items, menuItem{repository, "y", "Undo manual Yours classification: " + name, "worktree:y"})
 		} else if repoGroup(repo) == "uncertain" {
-			parts = append(parts, uiControl{"Mark repository as Yours", "worktree:y"})
+			items = append(items, menuItem{repository, "y", "Mark repository as Yours: " + name, "worktree:y"})
 		}
 	}
-	return append(parts, []uiControl{
-		{"Switch columns / navigation above diff", "key:L"}, {expand, "key:f"}, {"Switch split / unified diff", "key:v"}, {"Switch staged / unstaged diff", "key:s"}, {"Expand / fold diff context", "key:e"},
-		{"Previous changed file", "key:["}, {"Next changed file", "key:]"}, {"Previous diff hunk", "key:p"}, {"Next diff hunk", "key:n"}, {"Scroll diff left", "key:shift+left"}, {"Scroll diff right", "key:shift+right"},
-		{"Inspect ownership and full paths", "key:i"}, {"Browse local branches", "key:b"}, {"Inspect Git configuration", "key:c"},
-		{pause, "key:space"}, {"Refresh now", "key:r"}, {"Reset filters", "key:a"}, {"Reset pane sizes", "key:0"}, {"Help", "key:?"}, {"Quit", "key:q"},
-	}...)
+	return append(items,
+		menuItem{repository, "i", "Inspect ownership and full paths", "key:i"},
+		menuItem{repository, "b", "Browse local branches", "key:b"},
+		menuItem{repository, "c", "Inspect Git configuration", "key:c"},
+		menuItem{app, "r", "Refresh now", "key:r"},
+		menuItem{app, "space", pause, "key:space"},
+		menuItem{app, "?", "Help", "key:?"},
+		menuItem{app, "q", "Quit", "key:q"},
+	)
 }
-func (m model) menuStart() int { return max(0, m.menuIndex-(m.bodyHeight()-1)) }
-func (m model) menuLines() []string {
-	parts := m.menuControls()
-	lines := []string{cyan + fmt.Sprintf(" MENU · %d/%d · click an action · Esc close", min(m.menuIndex+1, len(parts)), len(parts)) + reset}
-	for i := m.menuStart(); i < len(parts) && len(lines) < m.bodyHeight()+1; i++ {
-		text := "  " + parts[i].text
-		if i == m.menuIndex {
-			text = selected + selectionMark + " " + parts[i].text + reset
+
+// menuRows lays the items out under their group headings: each row is an
+// item's index i, or ^i for the heading above it.
+func menuRows(items []menuItem) []int {
+	var rows []int
+	for i, item := range items {
+		if i == 0 || item.group != items[i-1].group {
+			rows = append(rows, ^i)
 		}
-		lines = append(lines, text)
+		rows = append(rows, i)
+	}
+	return rows
+}
+
+// menuVisible is the menu's rows from the first one on screen, scrolled so the
+// selected item is in view.
+func (m model) menuVisible(items []menuItem) []int {
+	rows := menuRows(items)
+	at := slices.Index(rows, min(m.menuIndex, len(items)-1))
+	start := max(0, at-(m.bodyHeight()-1))
+	return rows[start:min(len(rows), start+m.bodyHeight())]
+}
+
+// pageMenu moves by a screenful of rows, headings included, so that paging
+// shows every item.
+func (m *model) pageMenu(direction int) {
+	items := m.menuItems()
+	rows := menuRows(items)
+	at := slices.Index(rows, min(m.menuIndex, len(items)-1)) + direction*(m.bodyHeight()-1)
+	at = max(0, min(at, len(rows)-1))
+	if rows[at] < 0 {
+		if direction < 0 && at > 0 {
+			at--
+		} else {
+			at++
+		}
+	}
+	m.menuIndex = rows[at]
+}
+
+// followMenuItem keeps the highlight on its action when a refresh adds or
+// removes items: one that slid from Help to Quit would run on the next Enter.
+func (m *model) followMenuItem(before []menuItem) {
+	items := m.menuItems()
+	if m.menuIndex < len(before) {
+		action := before[m.menuIndex].action
+		if at := slices.IndexFunc(items, func(i menuItem) bool { return i.action == action }); at >= 0 {
+			m.menuIndex = at
+		}
+	}
+	m.menuIndex = max(0, min(m.menuIndex, len(items)-1))
+}
+
+// menuItemAt is the item drawn on a row of the menu's body.
+func (m model) menuItemAt(row int) (menuItem, bool) {
+	items := m.menuItems()
+	rows := m.menuVisible(items)
+	if row < 0 || row >= len(rows) || rows[row] < 0 {
+		return menuItem{}, false
+	}
+	return items[rows[row]], true
+}
+
+func (m model) menuLines() []string {
+	items := m.menuItems()
+	lines := []string{cyan + fmt.Sprintf(" MENU · %d/%d · click an action or press its key · Esc close", min(m.menuIndex+1, len(items)), len(items)) + reset}
+	rows := m.menuVisible(items)
+	for _, i := range rows {
+		if i < 0 {
+			lines = append(lines, bold+" "+items[^i].group+reset)
+			continue
+		}
+		key := fmt.Sprintf("%-8s", items[i].keyLabel())
+		if i == m.menuIndex {
+			lines = append(lines, selected+selectionMark+"  "+key+items[i].text+reset)
+		} else {
+			lines = append(lines, "   "+muted+key+reset+items[i].text)
+		}
 	}
 	return lines
+}
+
+// menuSettings change something and leave you where you were. The other
+// actions go to the dashboard or to the view they name.
+var menuSettings = map[string]bool{"key:T": true, "key:S": true, "key:L": true, "key:0": true, "key:v": true, "key:s": true, "key:e": true, "key:r": true, "key:space": true}
+
+// menuPreviewKeys act on the diff open beside the history, when there is one.
+var menuPreviewKeys = map[string]bool{"key:s": true, "key:v": true, "key:e": true, "key:n": true, "key:p": true, "key:shift+left": true, "key:shift+right": true}
+
+// chooseFromMenu closes the menu and runs an action from it. Settings run on
+// the dashboard underneath, whose keys they are, and then put back the view
+// the menu was opened from.
+func (m *model) chooseFromMenu(action string) tea.Cmd {
+	m.menu = false
+	preview := &m.historyPreview
+	if m.history && (action == "key:o" || preview.record.File != "" && menuPreviewKeys[action]) {
+		// History has these keys itself. The diff's need its pane focused and
+		// the list's the other; either way the focus stays where it was.
+		focused := preview.focused
+		preview.focused = action != "key:o"
+		cmd := m.activateAction(action)
+		m.historyPreview.focused = focused
+		return cmd
+	}
+	help, branches, config, ownership, search, history := m.help, m.branches, m.config, m.ownership, m.search, m.history
+	m.help, m.branches, m.config, m.ownership, m.search, m.history = false, false, false, false, false, false
+	cmd := m.activateAction(action)
+	if menuSettings[action] {
+		m.help, m.branches, m.config, m.ownership, m.search, m.history = help, branches, config, ownership, search, history
+	}
+	return cmd
 }
 func (m *model) menuKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
@@ -171,17 +323,24 @@ func (m *model) menuKey(key tea.KeyPressMsg) tea.Cmd {
 	case "up", "k":
 		m.menuIndex = max(0, m.menuIndex-1)
 	case "down", "j":
-		m.menuIndex = min(len(m.menuControls())-1, m.menuIndex+1)
+		m.menuIndex = min(len(m.menuItems())-1, m.menuIndex+1)
 	case "pgup":
-		m.menuIndex = max(0, m.menuIndex-m.bodyHeight())
+		m.pageMenu(-1)
 	case "pgdown":
-		m.menuIndex = min(len(m.menuControls())-1, m.menuIndex+m.bodyHeight())
+		m.pageMenu(1)
 	case "home", "g":
 		m.menuIndex = 0
 	case "end", "G":
-		m.menuIndex = len(m.menuControls()) - 1
+		m.menuIndex = len(m.menuItems()) - 1
 	case "enter":
-		return m.activateAction(m.menuControls()[min(m.menuIndex, len(m.menuControls())-1)].action)
+		items := m.menuItems()
+		return m.activateAction(items[min(m.menuIndex, len(items)-1)].action)
+	default:
+		for _, item := range m.menuItems() {
+			if item.key != "" && item.key == key.String() {
+				return m.activateAction(item.action)
+			}
+		}
 	}
 	return nil
 }
@@ -245,8 +404,7 @@ func (m *model) activateAction(action string) tea.Cmd {
 		}
 	}
 	if m.menu {
-		m.menu = false
-		m.help, m.branches, m.config, m.ownership, m.search, m.history = false, false, false, false, false, false
+		return m.chooseFromMenu(action)
 	}
 	if strings.HasPrefix(action, "dashboard:") {
 		m.search = false
@@ -283,7 +441,7 @@ func (m *model) activateAction(action string) tea.Cmd {
 		return m.refilter()
 	}
 	if strings.HasPrefix(action, "worktree:") {
-		m.focus = 0
+		m.focus, m.full = 0, false
 		action = "key:" + strings.TrimPrefix(action, "worktree:")
 	}
 	key := strings.TrimPrefix(action, "key:")

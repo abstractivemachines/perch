@@ -123,7 +123,9 @@ func (m *model) reconcileHistoryPreview(message tea.Msg) tea.Cmd {
 		m.closeHistoryPreview()
 		return nil
 	}
-	if !m.paused {
+	// r refreshes while paused, and what it found must show here too.
+	requested, _ := message.(refreshMsg)
+	if !m.paused || requested.manual {
 		refresh := false
 		switch msg := message.(type) {
 		case snapshotMsg:

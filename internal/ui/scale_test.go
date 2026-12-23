@@ -121,8 +121,8 @@ func TestOldAgesTickAtMostOnceASecond(t *testing.T) {
 // indicator is the time scale as drawn at the top right, beside the menu.
 func indicator(m model) string {
 	line := ansi.Strip(strings.Split(m.View().Content, "\n")[0])
-	if ansi.Cut(line, m.width-8, m.width) != " [Menu] " {
-		return "[Menu] moved: " + line
+	if ansi.Cut(line, m.width-8, m.width) != "  m menu" {
+		return "menu button moved: " + line
 	}
 	return ansi.Cut(line, m.width-8-scaleWidth, m.width-8)
 }

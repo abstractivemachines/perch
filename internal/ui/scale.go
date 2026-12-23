@@ -66,7 +66,7 @@ func (m model) scaleControls() []uiControl {
 		}
 		parts = append(parts, uiControl{segment, fmt.Sprintf("scale:%d", scale)})
 	}
-	// Padded, so [Menu] beside it stays put as the window's digits change.
+	// Padded, so the menu button beside it stays put as the window's digits change.
 	return append(parts, uiControl{fmt.Sprintf(" %-3s", shortSpan(m.activityStages().window)), "scale:next"})
 }
 

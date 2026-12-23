@@ -297,12 +297,11 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	if m.menu {
 		if e.Y >= 5 && e.Y < 5+m.bodyHeight() {
 			if wheel && vertical {
-				m.menuIndex = max(0, min(m.menuIndex+step, len(m.menuControls())-1))
+				m.menuIndex = max(0, min(m.menuIndex+step, len(m.menuItems())-1))
 			}
 			if click {
-				index := m.menuStart() + e.Y - 5
-				if index < len(m.menuControls()) {
-					return m.activateAction(m.menuControls()[index].action)
+				if item, ok := m.menuItemAt(e.Y - 5); ok {
+					return m.activateAction(item.action)
 				}
 			}
 		}
