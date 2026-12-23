@@ -15,6 +15,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/abstractivemachines/perch/internal/monitor"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type Options struct {
@@ -114,6 +115,7 @@ type model struct {
 	ageRunning                                      bool
 	ageDue                                          time.Time
 	ageGeneration                                   uint64
+	timeScale                                       int // selected activityScales step; 0 is the default
 	stats                                           map[string]monitor.FileStat
 	statsPath                                       string
 	statsStaged                                     bool
@@ -642,6 +644,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			cmd := m.searchKey(msg)
 			return m, cmd
 		}
+		if msg.String() == "T" {
+			m.cycleActivityScale()
+			return m, nil
+		}
 		if m.history {
 			return m.historyKey(msg.String())
 		}
@@ -1071,7 +1077,12 @@ func (m model) View() tea.View {
 		stamp = "observed " + m.snapshot.ObservedAt.Local().Format("15:04:05")
 	}
 	title := cyan + " PERCH " + reset + state + muted + "  ·  " + stamp + "  ·  local Git" + reset
-	lines = append(lines, fit(title, m.width-8)+cyan+" [Menu] "+reset)
+	room := m.width - 8 - scaleWidth - 1
+	if ansi.StringWidth(title) > room {
+		// The time itself matters most while paused, when the title is longest.
+		title = strings.Replace(title, "observed ", "", 1)
+	}
+	lines = append(lines, fit(title, room)+" "+controlText(m.scaleControls(), "")+cyan+" [Menu] "+reset)
 	lines = append(lines, m.scopeLine())
 	progress := ""
 	if m.showBusy() && !m.paused {
@@ -1197,6 +1208,7 @@ func (m model) title(s string, pane int) string {
 
 func (m model) infoLines() []string {
 	if m.help {
+		legend := m.scaleHelp()
 		return []string{
 			" Left/Right or h/l   Move between panes",
 			" Tab / 1 / 2 / 3     Focus worktrees / files / diff",
@@ -1208,12 +1220,14 @@ func (m model) infoLines() []string {
 			" x                   Exclude Yours worktree / restore excluded worktree",
 			" y                   Mark uncertain repository Yours / undo manual choice",
 			" t                   All / dirty / conflicts / staged / untracked",
+			" T (Shift+t)         Cycle the activity time scale for markers and ages (saved)",
 			" a                   Reset every filter and expand repositories",
 			" Ctrl+Left/Right     Resize focused navigation pane",
 			" Ctrl+Up/Down        Resize navigation above diff",
 			" 0                   Reset pane proportions",
 			" Mouse               Select rows; click +/− to expand/collapse a repository",
 			"                     Click tabs, filters, titles and footer controls",
+			"                     Click a segment at the top right to set the time scale",
 			"                     Wheel to scroll; Shift+wheel scrolls diff horizontally",
 			"                     Drag dividers; hold Shift for terminal text selection",
 			" m / right-click     Open action menu (also the Menu button)",
@@ -1241,9 +1255,7 @@ func (m model) infoLines() []string {
 			" " + statusGlyph("D") + " deleted     " + statusGlyph("R") + " renamed     " + statusGlyph("C") + " copied  " + statusGlyph("T") + " type changed",
 			" " + statusGlyph("U") + " conflict    · Colored icon before name = file type",
 			" ▌ selected",
-			" Activity: ● cyan <10m · ◐ yellow 10–25m · ○ sienna 25m–1h",
-			"           ○ maroon 1–2h · brown 2–5h · dark blue 5–12h",
-			"           Markers and dashboard ages disappear after 12 hours.",
+			legend[0], legend[1], legend[2], legend[3],
 			" H                   Activity history · 12 / 24 / 48 hours (saved window)",
 			" History directories start collapsed; Enter / click expands, z toggles.",
 			" History files: Enter / click opens a diff beside the list.",

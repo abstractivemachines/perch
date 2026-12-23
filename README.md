@@ -10,7 +10,7 @@ It only watches. Perch never commits, pushes, fetches or changes your files, and
 
 - **It finds your repos for you.** Repos under your home folder show up automatically, each with its extra worktrees tucked underneath. (A worktree is another checkout of the same repo in its own folder, so you can have several branches open at once.)
 - **The diff is one long scroll.** Pick a worktree and scroll straight through every changed file, split or unified, with syntax highlighting.
-- **You can see what's active.** Dots and timers ("12s ago", "2h 15m ago") show which worktrees, files and individual changes moved recently.
+- **You can see what's active.** Dots and timers ("12s ago", "2h 15m ago") show which worktrees, files and individual changes moved recently. Press `T` to choose how far back they reach, from the last hour to the last 48.
 - **It remembers what it saw.** Press `H` to see what changed over the last 12, 24 or 48 hours, grouped by repo and folder. It only knows about changes made while it was running.
 - **It stays out of the way.** There's no polling: Perch updates a moment after files stop changing and sits idle otherwise.
 
@@ -71,13 +71,14 @@ The screen has three panes: **worktrees**, **files**, and the **diff**. The mous
 | `s` | Switch between staged and unstaged changes |
 | `v` | Switch between split and unified diff |
 | `f` | Make the diff full screen |
+| `T` | Change how far back the dots and timers reach: 1, 4, 12, 24 or 48 hours |
 | `H` | Open activity history |
 | `o` | Switch lists: Yours, Other, Uncertain, Excluded, All |
 | `a` | Show everything and clear filters |
 | `r` | Refresh now (`Space` pauses automatic updates) |
 | `?` / `q` | Help / quit |
 
-Your layout, filters and sort order are remembered between runs.
+Your layout, filters, sort order and time scale are remembered between runs.
 
 ## Using it from scripts
 

@@ -91,7 +91,7 @@ func TestHunkActivityOnlyMarksChangedContentAndSurvivesLineShifts(t *testing.T) 
 	if m.ageDelay() != time.Minute {
 		t.Fatal("older hunks should age once a minute")
 	}
-	next, cmd = m.Update(ageMsg(first.Add(activityWindow)))
+	next, cmd = m.Update(ageMsg(first.Add(m.activityStages().window)))
 	if cmd != nil || next.(model).ageRunning || next.(model).activityTimeLabel(first) != "" {
 		t.Fatal("hunk activity did not expire and stop its timer")
 	}

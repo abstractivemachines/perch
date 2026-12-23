@@ -15,24 +15,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const activityWindow = 12 * time.Hour
-const activityAgeWindow = 12 * time.Hour
-
-// Activity stages. A marker is a cyan ● for its first ten minutes and a
-// yellow ◐ until twenty-five, then a hollow ○ that shifts from sienna to
-// maroon at one hour, brown at two and dark blue at five, until
-// activityWindow. Each stage lasts about 2.4 times as long as the one before,
-// so recent changes stay distinct while older ones blur together.
-// After the first minute the age clock ticks once a minute, so a boundary
-// past one minute must be a whole number of minutes to be drawn on time.
-const (
-	activityFilledWindow = 10 * time.Minute
-	activityHalfWindow   = 25 * time.Minute
-	activitySiennaWindow = time.Hour
-	activityMaroonWindow = 2 * time.Hour
-	activityBrownWindow  = 5 * time.Hour
-)
-
 const historyRetention = 48 * time.Hour
 const activityLimit = 4096
 const activitySienna = "\x1b[38;2;205;132;94m"
@@ -70,9 +52,12 @@ func (m *model) scheduleAgeTick() tea.Cmd {
 
 // Old ages change by the minute. Only recent observations need a one-second
 // presentation clock; neither clock performs Git or filesystem inspection.
+// Each observation reaches its minute at its own moment, and a long time scale
+// can show hundreds, so without a recent one the clock waits at least a second
+// and draws those that fell due together.
 func (m model) ageDelay() time.Duration {
-	delay := time.Minute
-	now := m.activityNow()
+	delay, least := time.Minute, time.Second
+	now, dashboard := m.activityNow(), m.activityStages().window
 	consider := func(at time.Time, window time.Duration) {
 		age := now.Sub(at)
 		if at.IsZero() || age < 0 || age >= window {
@@ -80,16 +65,16 @@ func (m model) ageDelay() time.Duration {
 		}
 		unit := time.Minute
 		if age < time.Minute {
-			unit = time.Second
+			unit, least = time.Second, time.Millisecond
 		}
 		delay = min(delay, unit-age%unit, window-age)
 	}
 	for _, at := range m.activity {
-		consider(at, activityAgeWindow)
+		consider(at, dashboard)
 	}
 	for _, history := range m.hunkHistory {
 		for _, hunk := range history.hunks {
-			consider(hunk.at, activityAgeWindow)
+			consider(hunk.at, dashboard)
 		}
 	}
 	if m.history {
@@ -97,22 +82,22 @@ func (m model) ageDelay() time.Duration {
 			consider(record.At, m.historyDuration())
 		}
 	}
-	return max(time.Millisecond, delay)
+	return max(least, delay)
 }
 
 func (m model) hasActivityAges() bool {
-	now := m.activityNow()
+	now, dashboard := m.activityNow(), m.activityStages().window
 	within := func(at time.Time, window time.Duration) bool {
 		return !at.IsZero() && !at.After(now) && now.Sub(at) < window
 	}
 	for _, at := range m.activity {
-		if within(at, activityAgeWindow) {
+		if within(at, dashboard) {
 			return true
 		}
 	}
 	for _, history := range m.hunkHistory {
 		for _, hunk := range history.hunks {
-			if within(hunk.at, activityAgeWindow) {
+			if within(hunk.at, dashboard) {
 				return true
 			}
 		}
@@ -415,15 +400,15 @@ func (m *model) pruneActivity() {
 }
 
 func (m model) hasRecentActivity() bool {
-	now := m.activityNow()
+	now, window := m.activityNow(), m.activityStages().window
 	for _, at := range m.activity {
-		if now.Sub(at) < activityWindow {
+		if now.Sub(at) < window {
 			return true
 		}
 	}
 	for _, history := range m.hunkHistory {
 		for _, hunk := range history.hunks {
-			if !hunk.at.IsZero() && now.Sub(hunk.at) < activityWindow {
+			if !hunk.at.IsZero() && now.Sub(hunk.at) < window {
 				return true
 			}
 		}
@@ -435,13 +420,13 @@ func (m model) activityGlyph(at time.Time) string {
 	if at.IsZero() || at.After(m.activityNow()) || m.snapshot.Cached {
 		return " "
 	}
-	age := m.activityNow().Sub(at)
+	age, stages := m.activityNow().Sub(at), m.activityStages()
 	switch {
-	case age < activityFilledWindow:
+	case age < stages.filled:
 		return "●"
-	case age < activityHalfWindow:
+	case age < stages.half:
 		return "◐"
-	case age < activityWindow:
+	case age < stages.window:
 		return "○"
 	default:
 		return " "
@@ -454,16 +439,16 @@ func (m model) activityMarker(at time.Time, active bool, restore string) string 
 		return glyph
 	}
 	color := cyan
-	age := m.activityNow().Sub(at)
+	age, stages := m.activityNow().Sub(at), m.activityStages()
 	switch {
-	case age < activityFilledWindow:
-	case age < activityHalfWindow:
+	case age < stages.filled:
+	case age < stages.half:
 		color = iconYellow
-	case age < activitySiennaWindow:
+	case age < stages.sienna:
 		color = activitySienna
-	case age < activityMaroonWindow:
+	case age < stages.maroon:
 		color = activityMaroon
-	case age < activityBrownWindow:
+	case age < stages.brown:
 		color = activityBrown
 	default:
 		color = activityDarkBlue
@@ -495,7 +480,7 @@ func (m model) activityTimeLabel(at time.Time) string {
 	if m.snapshot.Cached {
 		return ""
 	}
-	return elapsedAge(m.activityNow(), at, activityAgeWindow)
+	return elapsedAge(m.activityNow(), at, m.activityStages().window)
 }
 
 // ageRoom is the width a row reserves for " · " and an age label: the widest

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -122,6 +123,7 @@ func (m model) menuControls() []uiControl {
 		{"Activity history: last " + fmt.Sprint(m.historyWindow()) + " hours", "key:H"},
 		{"Focus worktrees", "pane:0"}, {"Focus files", "pane:1"}, {"Focus diff", "pane:2"},
 		{"Change sort: " + m.sortMode(), "key:S"},
+		{fmt.Sprintf("Change activity time scale: %d of %d, last %s", m.activityScale(), len(activityScales), shortSpan(m.activityStages().window)), "key:T"},
 		{"Show all changes", "filter:"}, {"Show dirty worktrees", "filter:dirty"}, {"Show conflicts", "filter:conflicts"}, {"Show staged changes", "filter:staged"}, {"Show untracked files", "filter:untracked"},
 		{"Toggle main / linked worktrees", "key:w"}, {"Expand / collapse repository", "worktree:z"},
 	}
@@ -228,6 +230,14 @@ func (m *model) activateAction(action string) tea.Cmd {
 		}
 		return nil
 	}
+	if strings.HasPrefix(action, "scale:") {
+		if scale, err := strconv.Atoi(strings.TrimPrefix(action, "scale:")); err == nil {
+			m.setActivityScale(scale)
+		} else {
+			m.cycleActivityScale()
+		}
+		return nil
+	}
 	if m.menu {
 		switch action {
 		case "key:up", "key:down", "key:pgup", "key:pgdown", "key:enter", "key:esc":
@@ -287,6 +297,9 @@ func (m *model) activateAction(action string) tea.Cmd {
 func (m model) chromeAction(x, y int) string {
 	if y == 0 && x >= m.width-8 {
 		return "menu"
+	}
+	if y == 0 {
+		return controlAt(m.scaleControls(), "", x-(m.width-8-scaleWidth), scaleWidth)
 	}
 	if y == 1 {
 		return controlAt(m.scopeControls(), "  ", x-1, m.width-1)

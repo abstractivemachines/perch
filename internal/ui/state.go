@@ -24,6 +24,7 @@ const maxUIStateBytes = 1 << 20
 
 type uiState struct {
 	HistoryHours      int      `json:"history_hours,omitempty"`
+	TimeScale         int      `json:"time_scale,omitempty"`
 	Version           int      `json:"version"`
 	Stacked           bool     `json:"stacked"`
 	Split             bool     `json:"split"`
@@ -89,6 +90,11 @@ func loadUIState(path string) (uiState, error) {
 	if len(data) > maxUIStateBytes || json.Unmarshal(data, &state) != nil || state.Version != 1 || state.Focus < 0 || state.Focus > 2 {
 		return uiState{}, fmt.Errorf("invalid or incompatible saved UI settings")
 	}
+	if state.TimeScale < 0 || state.TimeScale > len(activityScales) {
+		// Perhaps a step from a newer version. Rejecting the file would drop
+		// every other setting, exclusions included, so only the scale resets.
+		state.TimeScale = 0
+	}
 	switch state.Scope {
 	case "", "all", "owned", "other", "uncertain", "excluded":
 	default:
@@ -115,6 +121,9 @@ func validateNavigationState(state uiState) error {
 	case 0, 12, 24, 48:
 	default:
 		return fmt.Errorf("invalid activity history window")
+	}
+	if state.TimeScale < 0 || state.TimeScale > len(activityScales) {
+		return fmt.Errorf("invalid activity time scale")
 	}
 	switch state.Sort {
 	case "", "updated", "name", "path":
@@ -300,7 +309,7 @@ func mergeIDs(theirs, base, mine []string) []string {
 }
 
 func (m model) uiState() uiState {
-	return uiState{Version: 1, HistoryHours: m.historyWindow(), Stacked: m.stacked, Split: m.split, Scope: m.savedScope, Focus: m.focus, WorktreePercent: m.worktreePercent, FilePercent: m.filePercent, NavigationPercent: m.navigationPercent, Filter: m.filter, LinkedOnly: m.linkedOnly, Unfold: m.unfold, Sort: m.sortMode(), ExcludedWorktrees: preferenceIDs(m.excludedWorktrees), OwnedRepositories: preferenceIDs(m.ownedRepositories)}
+	return uiState{Version: 1, HistoryHours: m.historyWindow(), TimeScale: m.activityScale(), Stacked: m.stacked, Split: m.split, Scope: m.savedScope, Focus: m.focus, WorktreePercent: m.worktreePercent, FilePercent: m.filePercent, NavigationPercent: m.navigationPercent, Filter: m.filter, LinkedOnly: m.linkedOnly, Unfold: m.unfold, Sort: m.sortMode(), ExcludedWorktrees: preferenceIDs(m.excludedWorktrees), OwnedRepositories: preferenceIDs(m.ownedRepositories)}
 }
 
 func preferenceIDs(set map[string]bool) []string {
@@ -334,6 +343,7 @@ func (m *model) restoreUIState() {
 			m.filter, m.linkedOnly, m.unfold = state.Filter, state.LinkedOnly, state.Unfold
 			m.sortBy = state.Sort
 			m.historyHours = state.HistoryHours
+			m.timeScale = state.TimeScale
 			m.excludedWorktrees, m.ownedRepositories = preferenceSet(state.ExcludedWorktrees), preferenceSet(state.OwnedRepositories)
 			if state.Scope != "" {
 				m.scope, m.savedScope, m.scopeSelected = state.Scope, state.Scope, true

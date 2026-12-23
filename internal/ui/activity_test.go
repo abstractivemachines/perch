@@ -167,10 +167,10 @@ func TestActivityFadesWithoutScanningOrReorderingAndStopsTicking(t *testing.T) {
 		if m.activityGlyph(start) != tc.glyph || !slices.Equal(rows, m.rows) || m.busy {
 			t.Fatal("age changed data/sort or used wrong recency threshold")
 		}
-		if tc.age < activityWindow && cmd == nil {
+		if tc.age < 12*time.Hour && cmd == nil {
 			t.Fatal("marker stopped aging early")
 		}
-		if tc.age == activityWindow && (cmd != nil || m.ageRunning || m.activityLabel("/worktrees/topic") != "") {
+		if tc.age == 12*time.Hour && (cmd != nil || m.ageRunning || m.activityLabel("/worktrees/topic") != "") {
 			t.Fatal("idle markers kept clock running")
 		}
 		if ansi.StringWidth(m.activityMarker(start, false, reset)) != 1 {
