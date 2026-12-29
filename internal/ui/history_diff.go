@@ -145,15 +145,34 @@ func (m model) historyGeometry() [2]pane {
 	if m.historyPreview.record.File == "" {
 		return [2]pane{{0, 5, m.width, m.bodyHeight()}, {}}
 	}
-	width := max(24, min(m.width-28, m.width*38/100))
 	height := max(1, m.bodyHeight()-1)
+	if m.narrow() {
+		// Show the focused side alone, at full width.
+		var panes [2]pane
+		side := 0
+		if m.historyPreview.focused {
+			side = 1
+		}
+		panes[side] = pane{1, 6, max(1, m.width-2), height}
+		return panes
+	}
+	width := max(24, min(m.width-28, m.width*38/100))
 	return [2]pane{{1, 6, width, height}, {width + 3, 6, max(1, m.width-width-4), height}}
+}
+
+// historyDiffPane is the diff's pane, including while a narrow window shows the
+// list in its place: the diff keeps its layout and scroll position.
+func (m model) historyDiffPane() pane {
+	if m.narrow() {
+		m.historyPreview.focused = true
+	}
+	return m.historyGeometry()[1]
 }
 
 // Project one file through the same viewport renderer as the dashboard, keeping
 // its optimized row plans, hunk gutters, syntax colors and activity markers.
 func (m model) historyDiffModel() model {
-	p := m.historyGeometry()[1]
+	p := m.historyDiffPane()
 	local := m
 	local.history, local.full, local.focus = false, true, 2
 	local.width, local.height = p.w+2, p.h+8
@@ -172,7 +191,7 @@ func (m model) historyDiffLines(height int) []string {
 	p := m.historyPreview
 	if p.message != "" {
 		lines := []string{muted + safe(p.record.File) + reset, ""}
-		for _, line := range strings.Split(ansi.Wrap(p.message, m.historyGeometry()[1].w, ""), "\n") {
+		for _, line := range strings.Split(ansi.Wrap(p.message, m.historyDiffPane().w, ""), "\n") {
 			lines = append(lines, muted+line+reset)
 		}
 		return lines
@@ -199,7 +218,7 @@ func (m model) historyDiffControls() []uiControl {
 		mode = "untracked"
 	}
 	layout := "unified"
-	if m.split && m.historyGeometry()[1].w >= 78 {
+	if m.split && m.historyDiffPane().w >= 78 {
 		layout = "split"
 	}
 	parts := []uiControl{{"DIFF", "history-focus:diff"}, {safe(p.record.RepoName) + " · " + historyWorktreeContext(p.record), ""}}
@@ -213,9 +232,16 @@ func (m model) historyPreviewLines() []string {
 	content := [2][]string{m.historyListLines(panes[0].w, panes[0].h), m.historyDiffLines(panes[1].h)}
 	titles := [2]string{"HISTORY", controlText(m.historyDiffControls(), " · ")}
 	var lines []string
-	for y := panes[0].y - 1; y <= panes[0].y+panes[0].h; y++ {
+	shown := panes[0]
+	if shown.w == 0 {
+		shown = panes[1]
+	}
+	for y := shown.y - 1; y <= shown.y+shown.h; y++ {
 		line, x := "", 0
 		for i, p := range panes {
+			if p.w == 0 {
+				continue
+			}
 			border := muted
 			if (i == 1) == m.historyPreview.focused {
 				border = cyan

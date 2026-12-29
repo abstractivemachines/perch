@@ -59,7 +59,7 @@ perch --repo ~/src/app --repo ~/src/api      # just these repos
 
 ## Finding your way around
 
-The screen has three panes: **worktrees**, **files**, and the **diff**. The mouse works everywhere: click, scroll, drag the dividers, or click `m menu` in the top-right corner for a list of actions and their keys. These keys cover most of what you'll do:
+The screen has three panes: **worktrees**, **files**, and the **diff**. The mouse works everywhere: click, scroll, drag the dividers, or click `m menu` in the top-right corner for a list of actions and their keys. In a narrow window (under 60 columns, such as a split beside your editor) the panes stack on top of each other instead, and the one you're in gets the most room. These keys cover most of what you'll do:
 
 | Key | What it does |
 | --- | --- |

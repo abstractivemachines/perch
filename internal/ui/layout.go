@@ -26,6 +26,9 @@ func (m model) geometry() [3]pane {
 		p[2] = pane{1, 5, max(1, m.width-2), diff}
 		return p
 	}
+	if m.narrow() {
+		return m.narrowGeometry()
+	}
 	if m.stacked {
 		w := max(18, min(m.width-21, (m.width-3)*percent(m.worktreePercent, 50)/100))
 		p[0], p[1], p[2] = pane{1, 5, w, nav}, pane{w + 3, 5, m.width - w - 4, nav}, pane{1, nav + 7, m.width - 2, diff}
@@ -48,11 +51,15 @@ func (m model) dashboardLines() []string {
 	p := m.geometry()
 	titles := [3]string{fmt.Sprintf("1 WORKTREES %d/%d ↑↓", min(m.worktree+1, len(m.rows)), len(m.rows)), fmt.Sprintf("2 FILES %d · index/worktree", len(m.changes())), m.diffTitle()}
 	content := [3][]string{m.worktreeLines(p[0].h), m.fileLines(p[1].h, p[1].w), m.diffLines(p[2].h)}
+	// In a narrow window a pane's title row is the bottom border of the one above.
+	joined := func(i int) bool {
+		return i > 0 && i < len(p) && p[i].w > 0 && p[i-1].w > 0 && p[i].x == p[i-1].x && p[i].y-1 == p[i-1].y+p[i-1].h
+	}
 	var result []string
 	for y := 4; y <= m.height-3; y++ {
 		line, x := "", 0
 		for i, r := range p {
-			if r.w == 0 || y < r.y-1 || y > r.y+r.h {
+			if r.w == 0 || y < r.y-1 || y > r.y+r.h || y == r.y+r.h && joined(i+1) {
 				continue
 			}
 			if r.x-1 > x {
@@ -63,7 +70,11 @@ func (m model) dashboardLines() []string {
 				border = cyan
 			}
 			if y == r.y-1 {
-				line += border + "╭" + reset + m.title(fit(titles[i], r.w), i)
+				corner := "╭"
+				if joined(i) {
+					corner = "├"
+				}
+				line += border + corner + reset + m.title(fit(titles[i], r.w), i)
 			} else if y == r.y+r.h {
 				line += border + "╰" + strings.Repeat("─", r.w) + reset
 			} else {
@@ -150,6 +161,14 @@ type listLine struct {
 const listGutterWidth = 4
 const listChildIndent = 4
 
+// childIndent sets linked worktrees in from their repository.
+func (m model) childIndent() int {
+	if m.narrow() {
+		return 2
+	}
+	return listChildIndent
+}
+
 // Keep selection and activity in shared columns, independent of nesting. Only
 // the row's content is highlighted, so its grey background cannot obscure activity.
 func (m model) listRow(text string, at time.Time, active bool, indent, width int) string {
@@ -211,8 +230,12 @@ func (m model) navigationLines() []listLine {
 		if !repo.InventoryOnly {
 			at = m.activity[repo.Worktrees[r.tree].Path]
 		}
-		text := worktreeIcon + " " + m.worktreeDescription(repo, r.tree, max(0, width-listGutterWidth-listChildIndent-2), false)
-		text = m.listRow(text, at, i == m.worktree, listChildIndent, width)
+		icon := worktreeIcon + " "
+		if m.narrow() {
+			icon = "" // The description already starts with it.
+		}
+		text := icon + m.worktreeDescription(repo, r.tree, max(0, width-listGutterWidth-m.childIndent()-ansi.StringWidth(icon)), false)
+		text = m.listRow(text, at, i == m.worktree, m.childIndent(), width)
 		lines = append(lines, listLine{text: text, index: i})
 	}
 	return lines
@@ -379,8 +402,8 @@ func (m model) formatFileEntries(lines []listLine, width int) {
 		remaining := max(0, width-listGutterWidth-ansi.StringWidth(lead))
 		shortest := min(12, ansi.StringWidth(name))
 		suffix, room := "", 0
-		if age != "" && remaining-ageRoom(age) >= shortest {
-			suffix, room = " · "+age, ageRoom(age)
+		if age != "" && remaining-m.ageRoom(age) >= shortest {
+			suffix, room = m.ageSuffix(age), m.ageRoom(age)
 		}
 		if remaining-room-ansi.StringWidth(counts) < shortest {
 			counts = ""

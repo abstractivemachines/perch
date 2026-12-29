@@ -107,7 +107,11 @@ func (m model) footerControls() []uiControl {
 	case 2:
 		parts = []uiControl{{"p prev hunk", "key:p"}, {"n next hunk", "key:n"}, {"e context", "key:e"}, {"v split", "key:v"}, {"f expand", "key:f"}}
 	}
-	return append(parts, uiControl{"H history", "key:H"}, uiControl{"/ search", "key:/"}, uiControl{"←/h pane", "key:left"}, uiControl{"→/l pane", "key:right"}, uiControl{"L layout", "key:L"}, uiControl{"? help", "key:?"})
+	parts = append(parts, uiControl{"H history", "key:H"}, uiControl{"/ search", "key:/"}, uiControl{"←/h pane", "key:left"}, uiControl{"→/l pane", "key:right"})
+	if !m.narrow() {
+		parts = append(parts, uiControl{"L layout", "key:L"})
+	}
+	return append(parts, uiControl{"? help", "key:?"})
 }
 
 // menuItem is one action in the menu. key is the shortcut that does the same
@@ -191,6 +195,10 @@ func (m model) menuItems() []menuItem {
 		} else if repoGroup(repo) == "uncertain" {
 			items = append(items, menuItem{repository, "y", "Mark repository as Yours: " + name, "worktree:y"})
 		}
+	}
+	if m.narrow() {
+		// The window decides the layout and the focus sizes the panes.
+		items = slices.DeleteFunc(items, func(i menuItem) bool { return i.key == "L" || i.key == "0" })
 	}
 	return append(items,
 		menuItem{repository, "i", "Inspect ownership and full paths", "key:i"},

@@ -214,6 +214,9 @@ func (m *model) polishKey(key string) (bool, tea.Cmd) {
 		m.restoreDiffAnchor(anchor)
 		m.clampDiffScroll()
 	case "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down":
+		if m.narrow() {
+			return true, nil // The focus sizes the panes; these would change the wide layout unseen.
+		}
 		delta := -3
 		if key == "ctrl+right" || key == "ctrl+down" {
 			delta = 3
@@ -234,6 +237,9 @@ func (m *model) polishKey(key string) (bool, tea.Cmd) {
 		}
 		m.clampDiffScroll()
 	case "0":
+		if m.narrow() {
+			return true, nil
+		}
 		m.worktreePercent, m.filePercent, m.navigationPercent = 0, 0, 0
 		m.clampDiffScroll()
 	default:
@@ -268,7 +274,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		m.clampDiffScroll()
 		return nil
 	}
-	if m.width < 60 || m.height < 12 || e.X < 0 || e.X >= m.width || e.Y < 0 || e.Y >= m.height {
+	if m.tooSmall() || e.X < 0 || e.X >= m.width || e.Y < 0 || e.Y >= m.height {
 		return nil
 	}
 	if _, ok := msg.(tea.MouseClickMsg); ok && e.Button == tea.MouseRight {
@@ -336,8 +342,11 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	p := m.geometry()
+	if click && m.repeatsResizeClick(e) {
+		return nil
+	}
 	if click && !m.full {
-		if m.stacked && (e.Y == p[0].y+p[0].h || e.Y == p[2].y-1) {
+		if m.stacked && !m.narrow() && (e.Y == p[0].y+p[0].h || e.Y == p[2].y-1) {
 			m.drag = 1
 			m.navigationDragOffset = e.Y - (p[0].y + p[0].h)
 			return nil
@@ -387,6 +396,9 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 				m.scrollDiff(step)
 			}
 			return nil
+		}
+		if m.narrow() && m.focus != i {
+			m.resizeClick = clickPoint{e.X, e.Y, wallNow()}
 		}
 		m.focus = i
 		if e.Y < r.y {

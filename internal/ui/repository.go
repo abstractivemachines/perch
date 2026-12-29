@@ -22,9 +22,10 @@ func repositoryName(repo monitor.Repository) string {
 	return filepath.Base(repositoryPath(repo))
 }
 
-// worktreeDescription keeps the Git kind explicit and reserves room for the
-// state, then the activity age: a long branch name shrinks to 12 cells before
-// the age is dropped, or long branch names would hide the row's activity.
+// worktreeDescription names the Git kind (by icon in a narrow window) and
+// reserves room for the state, then the activity age: a long branch name
+// shrinks to 12 cells, or 8 in a narrow window, before the age is dropped, or
+// long branch names would hide the row's activity.
 func (m model) worktreeDescription(repo monitor.Repository, index, width int, compact bool) string {
 	w := repo.Worktrees[index]
 	kind := worktreeKind(repo, index)
@@ -46,7 +47,9 @@ func (m model) worktreeDescription(repo monitor.Repository, index, width int, co
 		state = "excluded · " + state
 	}
 	lead, suffix := "["+kind+"] "+branchIcon+" ", " · "+safe(state)
-	if compact && kind == "main" {
+	if m.narrow() && kind != "main" {
+		lead = worktreeIcon + " " // Says linked in less room than the label.
+	} else if m.narrow() || compact && kind == "main" {
 		// The repository header already represents the main checkout. On
 		// narrow panes, spend these cells on its branch and status instead.
 		lead = branchIcon + " "
@@ -60,12 +63,15 @@ func (m model) worktreeDescription(repo monitor.Repository, index, width int, co
 	branch = safe(branch)
 	budget := width - ansi.StringWidth(lead+suffix)
 	floor := min(12, ansi.StringWidth(branch))
+	if m.narrow() {
+		floor = min(8, ansi.StringWidth(branch))
+	}
 	if w.Detached {
 		floor = ansi.StringWidth(branch) // the hash is all that identifies the checkout
 	}
-	if age := m.activityLabel(w.Path); !repo.InventoryOnly && age != "" && budget-ageRoom(age) >= floor {
-		suffix += " · " + age
-		budget -= ageRoom(age)
+	if age := m.activityLabel(w.Path); !repo.InventoryOnly && age != "" && budget-m.ageRoom(age) >= floor {
+		suffix += m.ageSuffix(age)
+		budget -= m.ageRoom(age)
 	}
 	text := lead + branch + suffix
 	if budget >= min(4, ansi.StringWidth(branch)) {
@@ -95,6 +101,13 @@ func (m model) repositoryHeading(repo monitor.Repository, index, linked, width i
 			budget = max(budget, min(20, max(0, available-min(2, ansi.StringWidth(name))-2)))
 		}
 		detail = m.worktreeDescription(repo, index, budget, compact)
+		if m.narrow() && available-ansi.StringWidth(detail)-2 < min(7, ansi.StringWidth(name)) {
+			// The marker already shows recent activity; an age would leave the
+			// repository a one-letter name.
+			ageless := m
+			ageless.activity = nil
+			detail = ageless.worktreeDescription(repo, index, budget, compact)
+		}
 		if detail != "" {
 			available -= ansi.StringWidth(detail) + 2
 		}
@@ -187,7 +200,7 @@ func compactRepositoryPath(path string, width int) string {
 
 func (m model) repositoryPathLines(label, path string) []string {
 	lines := []string{" " + label}
-	for _, line := range strings.Split(ansi.Hardwrap(shortPath(path), max(1, m.width-3), true), "\n") {
+	for _, line := range strings.Split(ansi.Hardwrap(shortPath(path), max(1, m.infoWidth()-3), true), "\n") {
 		lines = append(lines, "   "+line)
 	}
 	return lines

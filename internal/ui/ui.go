@@ -15,7 +15,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/abstractivemachines/perch/internal/monitor"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type Options struct {
@@ -101,6 +100,7 @@ type model struct {
 	navTop, fileTop                                 int
 	navManual, fileManual                           bool
 	drag                                            int
+	resizeClick                                     clickPoint
 	navigationDragOffset                            int
 	menu                                            bool
 	menuIndex                                       int
@@ -447,6 +447,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		updated.restoreDiffAnchor(m.diffAnchor())
 	}
 	updated.anchorPlaced = false
+	updated.keepSelectionsShown(m)
 	updated.syncDiffSelection()
 	cmd = tea.Batch(cmd, updated.scheduleStream())
 	if !reflect.DeepEqual(updated.excludedWorktrees, m.excludedWorktrees) || !reflect.DeepEqual(updated.ownedRepositories, m.ownedRepositories) {
@@ -590,7 +591,18 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		return m, tea.Batch(m.refresh(request), m.waitFilesystem(), age)
 	case tea.WindowSizeMsg:
+		preview := m.historyDiffModel()
 		m.width, m.height = msg.Width, msg.Height
+		if m.narrow() {
+			m.drag = 0 // A narrow window has no dividers.
+		}
+		if m.historyPreview.record.File != "" {
+			resized := m.historyDiffModel()
+			resized.restoreDiffAnchor(preview.diffAnchor())
+			m.historyPreview.scroll = resized.scroll
+		}
+		// Narrow text wraps onto more lines than wide text has.
+		m.infoScroll = max(0, min(m.infoScroll, len(m.infoLines())-1))
 		m.clampDiffScroll()
 	case tickMsg:
 		if m.opts.Interval <= 0 {
@@ -766,6 +778,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.branches, m.config, m.help, m.ownership = false, false, false, false
 			m.clampDiffScroll()
 		case "L":
+			if m.narrow() {
+				return m, nil
+			}
 			m.stacked = !m.stacked
 			m.revealPane()
 		case "v":
@@ -880,6 +895,10 @@ func (m model) bodyHeight() int {
 
 func (m model) paneHeights() (navigation, diff int) {
 	navigation, diff = m.bodyHeight(), m.bodyHeight()
+	if m.narrow() && !m.full {
+		heights := m.narrowHeights()
+		return max(1, heights[min(m.focus, 1)]), max(1, heights[2])
+	}
 	if m.stacked && !m.full {
 		// Reserve separate rows for the navigation borders and diff heading.
 		available := diff - 2
@@ -907,6 +926,9 @@ func (m model) pageSize() int {
 }
 
 func (m model) diffWidth() int {
+	if m.narrow() {
+		return max(1, m.width-2) // Also while a short window hides the diff.
+	}
 	return m.geometry()[2].w
 }
 func (m model) renderRows() []diffRow {
@@ -1057,8 +1079,8 @@ func (m model) View() tea.View {
 	if m.history {
 		m.cacheHistoryRows()
 	}
-	if m.width < 60 || m.height < 12 {
-		v := tea.NewView("Perch needs a terminal at least 60 × 12.\nResize, or press q to quit.")
+	if m.tooSmall() {
+		v := tea.NewView(fmt.Sprintf("Perch needs %d × %d.\nResize, or q quits.", minimumWidth, minimumHeight))
 		v.AltScreen = true
 		return v
 	}
@@ -1080,13 +1102,7 @@ func (m model) View() tea.View {
 	if !m.snapshot.ObservedAt.IsZero() {
 		stamp = "observed " + m.snapshot.ObservedAt.Local().Format("15:04:05")
 	}
-	title := cyan + " PERCH " + reset + state + muted + "  ·  " + stamp + "  ·  local Git" + reset
-	room := m.width - 8 - scaleWidth - 1
-	if ansi.StringWidth(title) > room {
-		// The time itself matters most while paused, when the title is longest.
-		title = strings.Replace(title, "observed ", "", 1)
-	}
-	lines = append(lines, fit(title, room)+" "+controlText(m.scaleControls(), "")+muted+"  m menu"+reset)
+	lines = append(lines, m.titleLine(state, stamp, m.width-8-scaleWidth-1)+" "+controlText(m.scaleControls(), "")+muted+"  m menu"+reset)
 	lines = append(lines, m.scopeLine())
 	progress := ""
 	if m.showBusy() && !m.paused {
@@ -1210,10 +1226,10 @@ func (m model) title(s string, pane int) string {
 	return muted + s + reset
 }
 
-func (m model) infoLines() []string {
+func (m model) infoContent() []string {
 	if m.help {
 		legend := m.scaleHelp()
-		return []string{
+		lines := []string{
 			" Left/Right or h/l   Move between panes",
 			" Tab / 1 / 2 / 3     Focus worktrees / files / diff",
 			" Up / Down or k / j  Move selection or scroll",
@@ -1278,6 +1294,10 @@ func (m model) infoLines() []string {
 			"",
 			" Git is observed locally. Upstream comparisons use cached refs.",
 		}
+		if m.narrow() {
+			return narrowHelp(lines)
+		}
+		return lines
 	}
 	lines := []string{}
 	if m.ownership {

@@ -578,12 +578,14 @@ func (m model) historyListLines(width, height int) []string {
 	for i := m.historyStart(); i < len(rows) && len(lines) < height; i++ {
 		row := rows[i]
 		age := elapsedAge(m.activityNow(), row.record.At, m.historyDuration())
-		if (row.record.Worktree == "" || row.directory != "") && m.historyPreview.record.File == "" {
+		if m.narrow() {
+			age = m.fitAge(age)
+		} else if (row.record.Worktree == "" || row.directory != "") && m.historyPreview.record.File == "" {
 			age = "updated " + age
 		}
 		available := max(0, width-listGutterWidth-ansi.StringWidth(age)-4)
 		text := fit(m.historyEntryText(row), available) + " · " + age
-		if width < 40 {
+		if width < 40 && !m.narrow() {
 			text = fit(m.historyEntryText(row), width-listGutterWidth)
 		}
 		if i == m.historyIndex {

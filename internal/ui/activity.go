@@ -483,10 +483,31 @@ func (m model) activityTimeLabel(at time.Time) string {
 	return elapsedAge(m.activityNow(), at, m.activityStages().window)
 }
 
-// ageRoom is the width a row reserves for " · " and an age label: the widest
-// label of its unit, or the age blinks out and the name beside it reflows as
-// the digits change.
-func ageRoom(age string) int {
+// fitAge shortens an age label to its largest unit in a narrow window, where
+// "2h 15m ago" would leave no room for the name it belongs to.
+func (m model) fitAge(age string) string {
+	if m.narrow() {
+		age, _, _ = strings.Cut(age, " ")
+	}
+	return age
+}
+
+// ageSuffix ends a row with its age: "changed · 2h 15m ago", or "changed 2h"
+// in a narrow window.
+func (m model) ageSuffix(age string) string {
+	if m.narrow() {
+		return " " + m.fitAge(age)
+	}
+	return " · " + age
+}
+
+// ageRoom is the width a row reserves for an age's suffix: the widest label of
+// its unit, or the age blinks out and the name beside it reflows as the digits
+// change.
+func (m model) ageRoom(age string) int {
+	if m.narrow() {
+		return ansi.StringWidth(m.ageSuffix("59m ago"))
+	}
 	if strings.Contains(age, "h") {
 		return ansi.StringWidth(" · 11h 59m ago")
 	}

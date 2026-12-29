@@ -72,7 +72,7 @@ func TestSelectedScopeTabShowsFilteredCount(t *testing.T) {
 	}
 }
 
-func TestEveryScopeTabStaysClickableAtMinimumWidth(t *testing.T) {
+func TestEveryScopeTabStaysClickableAt60Columns(t *testing.T) {
 	m := testModel()
 	m.width = 60
 	m.filter = "dirty"
